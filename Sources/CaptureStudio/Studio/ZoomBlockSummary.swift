@@ -29,6 +29,11 @@ struct ZoomBlockStory: Equatable {
     /// Times of clicks whose opened content (a menu, a popover, a tooltip)
     /// the picture leans toward during the block.
     var leans: [Double] = []
+    /// Resolved home window ID for this block, if any.
+    var homeWindowID: Int? = nil
+    /// True when the block has an explicit `windowID` that never appeared on
+    /// screen during this block's span (fell back to automatic selection).
+    var pickedWindowMissing = false
 }
 
 enum ZoomBlockSummary {
@@ -110,6 +115,8 @@ enum ZoomBlockSummary {
                 ZoomPhase(begin: master($0.begin), end: master($0.end), kind: $0.kind,
                           scale: $0.scale)
             },
-            leans: leans)
+            leans: leans,
+            homeWindowID: x.homeWindowID[block.id],
+            pickedWindowMissing: x.pickedWindowMissing.contains(block.id))
     }
 }

@@ -45,6 +45,11 @@ enum ZoomAutoScaler {
         /// IDs of emitted pieces that came from expanding an auto/content block
         /// (not raw user fixed blocks), so an expanded 1.0× piece still recentres.
         var expandedBlockIDs: Set<UUID> = []
+        /// Resolved home window ID per original block UUID (for canvas outline).
+        var homeWindowID: [UUID: Int] = [:]
+        /// Original block UUIDs whose explicit `windowID` was not on screen in
+        /// their stretch (fell back to automatic selection).
+        var pickedWindowMissing: Set<UUID> = []
     }
 
     /// Bare scale (`view / subject`) with no margin. Pure — shared by `fitScale`
@@ -94,7 +99,9 @@ enum ZoomAutoScaler {
                   abs(sorted[j + 1].begin - sorted[j].end) < 1e-6,
                   sorted[j + 1].auto == b.auto, sorted[j + 1].scale == b.scale,
                   sorted[j + 1].overflow == b.overflow,
-                  sorted[j + 1].effectiveShow == b.effectiveShow { j += 1 }
+                  sorted[j + 1].effectiveShow == b.effectiveShow,
+                  (!(b.effectiveShow == .window || b.effectiveShow == .both)
+                      || sorted[j + 1].windowID == b.windowID) { j += 1 }
             expandGroup(Array(sorted[i...j]), cursor: cursor, sourceSize: sourceSize,
                         config: config, into: &out)
             i = j + 1
@@ -190,17 +197,53 @@ enum ZoomAutoScaler {
         }
         if g1 > t + 1e-9 { segs.append(Seg(begin: t, end: g1, id: 0, rect: nil)) }
 
-        // Home: the window the pointer is over for the longest (first on a tie).
+        // --- Home window: explicit user pick (if present) or automatic ----------
+        // Explicit `windowID` only applies to `.window`/`.both` blocks (it stays
+        // dormant on `.auto`/`.pointer` where the picker row is hidden).
+        let pickedID = holdsWindow ? first.windowID.flatMap { $0 > 0 ? $0 : nil } : nil
+        struct PickedSpan { var begin: Double; var end: Double; var rect: CGRect }
+        var pickedSpans: [PickedSpan] = []
+        if let pickedID {
+            let sceneMatches = config.sceneWindows
+                .filter { $0.id == pickedID && $0.end > g0 + 1e-9 && $0.begin < g1 - 1e-9 }
+                .map { ($0.begin, $0.end, $0.rect) }
+            let source: [(begin: Double, end: Double, rect: CGRect)] = !sceneMatches.isEmpty
+                ? sceneMatches
+                : config.windows
+                    .filter { $0.id == pickedID && $0.end > g0 + 1e-9 && $0.begin < g1 - 1e-9 }
+                    .map { ($0.begin, $0.end, $0.rect) }
+            for w in source {
+                let a = Swift.max(w.begin, g0), b = Swift.min(w.end, g1)
+                if b > a + 1e-9, let r = clip(w.rect) {
+                    pickedSpans.append(PickedSpan(begin: a, end: b, rect: r))
+                }
+            }
+            pickedSpans.sort { $0.begin < $1.begin }
+            for blk in group {
+                let overlaps = pickedSpans.contains {
+                    $0.end > blk.begin + 1e-9 && $0.begin < blk.end - 1e-9
+                }
+                if !overlaps { out.pickedWindowMissing.insert(blk.id) }
+            }
+        }
+
+        // Home: the picked window when present, else the window the pointer is
+        // over for the longest (first on a tie).
         var totals: [Int: Double] = [:]
         var order: [Int] = []
         for s in segs where s.rect != nil {
             if totals[s.id] == nil { order.append(s.id) }
             totals[s.id, default: 0] += s.end - s.begin
         }
-        let home = order.max { (totals[$0] ?? 0) < (totals[$1] ?? 0) - 1e-9 }
+        let autoHome = order.max { (totals[$0] ?? 0) < (totals[$1] ?? 0) - 1e-9 }
+        let usePicked = pickedID != nil && !pickedSpans.isEmpty
+        let home = usePicked ? pickedID : autoHome
+        if let home {
+            for b in group { out.homeWindowID[b.id] = home }
+        }
 
         // A gap during which the pointer never leaves the home window is home.
-        if let home {
+        if !usePicked, let home {
             let near = CGFloat(ZoomShotPlanner.boundMargin)
             for k in segs.indices where segs[k].rect == nil {
                 let before = segs[..<k].last { $0.id == home && $0.rect != nil }?.rect
@@ -227,6 +270,117 @@ enum ZoomAutoScaler {
 
         /// What the picture stays with, per stretch (scales are filled in last).
         var marks: [(begin: Double, end: Double, kind: ZoomPhase.Kind)] = []
+
+        if usePicked, let pickedID {
+            // Partition `[g0, g1)` at every boundary of `pickedSpans` and `segs`
+            // so a picked window that the pointer never touched still gets
+            // explicit `held` + `pointerHolds` (`.window`) or direct
+            // `pickedRect.union(pointerBox)` (`.both`), while sub-stretches where
+            // the picked window is closed fall back to pointer framing.
+            var bounds: [Double] = [g0, g1]
+            for s in segs { bounds.append(s.begin); bounds.append(s.end) }
+            for p in pickedSpans { bounds.append(p.begin); bounds.append(p.end) }
+            bounds.sort()
+            var ticks: [Double] = []
+            for x in bounds where ticks.last.map({ x - $0 > 1e-9 }) ?? true { ticks.append(x) }
+
+            struct Slice {
+                var begin: Double
+                var end: Double
+                var ptrSeg: Seg?
+                var pickedRect: CGRect?
+                var ptrInside: Bool
+            }
+            var slices: [Slice] = []
+            for ti in 0..<(max(0, ticks.count - 1)) {
+                let a = ticks[ti], b = ticks[ti + 1]
+                guard b > a + 1e-9 else { continue }
+                let mid = (a + b) / 2
+                let ptrSeg = segs.first { $0.begin <= mid && mid < $0.end }
+                let pickedRect = pickedSpans.first { $0.begin <= mid && mid < $0.end }?.rect
+                let inside: Bool = {
+                    guard let pickedRect else { return false }
+                    if ptrSeg?.id == pickedID { return true }
+                    // Only count as inside when no other window owns the pointer
+                    // and the pointer stays inside `pickedRect`.
+                    guard ptrSeg?.rect == nil, let box = pointerBox(a, b) else { return false }
+                    return pickedRect.contains(box)
+                }()
+                slices.append(Slice(begin: a, end: b, ptrSeg: ptrSeg,
+                                    pickedRect: pickedRect, ptrInside: inside))
+            }
+
+            var si = 0
+            while si < slices.count {
+                let sl = slices[si]
+                guard let pickedRect = sl.pickedRect else {
+                    // Picked window is not on screen during this sub-stretch.
+                    add(sl.begin, sl.end, sl.ptrSeg?.rect)
+                    marks.append((sl.begin, sl.end,
+                                  contained && sl.ptrSeg?.rect != nil ? .window : .pointer))
+                    if let r = sl.ptrSeg?.rect, let seg = sl.ptrSeg {
+                        held.append(WindowSpan(begin: sl.begin, end: sl.end, rect: r, id: seg.id))
+                    }
+                    si += 1
+                    continue
+                }
+
+                if sl.ptrInside {
+                    add(sl.begin, sl.end, pickedRect)
+                    marks.append((sl.begin, sl.end, .window))
+                    held.append(WindowSpan(begin: sl.begin, end: sl.end, rect: pickedRect, id: pickedID))
+                    si += 1
+                    continue
+                }
+
+                // Coalesce consecutive outside-picked slices sharing the same
+                // `pickedRect` so a `.both` trip crossing a gap + another window
+                // keeps its full duration for `minKeptTrip`.
+                var se = si
+                while se + 1 < slices.count,
+                      !slices[se + 1].ptrInside,
+                      slices[se + 1].pickedRect == pickedRect {
+                    se += 1
+                }
+                let tripBegin = sl.begin, tripEnd = slices[se].end
+
+                switch auto.show {
+                case .window:
+                    add(tripBegin, tripEnd, pickedRect)
+                    marks.append((tripBegin, tripEnd, .holdWindow))
+                    let span = WindowSpan(begin: tripBegin, end: tripEnd,
+                                          rect: pickedRect, id: pickedID)
+                    held.append(span)
+                    out.pointerHolds.append(span)
+                case .both:
+                    let union = pointerBox(tripBegin, tripEnd).map { pickedRect.union($0) } ?? pickedRect
+                    if fits(union), let f = fit(union) {
+                        pieces.append(Piece(begin: tripBegin, end: tripEnd, scale: f,
+                                            keep: tripEnd - tripBegin >= minKeptTrip))
+                        both.append((WindowSpan(begin: tripBegin, end: tripEnd,
+                                                rect: union, id: pickedID), f))
+                    } else {
+                        for x in slices[si...se] {
+                            pieces.append(Piece(begin: x.begin, end: x.end, scale: auto.min))
+                            marks.append((x.begin, x.end, .pointer))
+                            if let r = x.ptrSeg?.rect, let seg = x.ptrSeg {
+                                held.append(WindowSpan(begin: x.begin, end: x.end, rect: r, id: seg.id))
+                            }
+                        }
+                    }
+                case .pointer, .auto:
+                    for x in slices[si...se] {
+                        add(x.begin, x.end, x.ptrSeg?.rect)
+                        marks.append((x.begin, x.end,
+                                      contained && x.ptrSeg?.rect != nil ? .window : .pointer))
+                        if let r = x.ptrSeg?.rect, let seg = x.ptrSeg {
+                            held.append(WindowSpan(begin: x.begin, end: x.end, rect: r, id: seg.id))
+                        }
+                    }
+                }
+                si = se + 1
+            }
+        } else {
         var k = 0
         while k < segs.count {
             let s = segs[k]
@@ -298,6 +452,7 @@ enum ZoomAutoScaler {
                 }
             }
             k = e + 1
+        }
         }
 
         // --- Make room for what a click opened (only ever by zooming out) ----------

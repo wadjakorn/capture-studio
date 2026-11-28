@@ -409,10 +409,12 @@ enum AutoZoomSuggester {
                 // A block the user has set up (what it shows, a range, a level
                 // of its own) keeps those choices; an untouched one takes what
                 // was generated.
-                if let r = replaced, (g.mode ?? .follow) == .follow,
-                   r.show != nil || r.auto != nil || r.scale != nil {
-                    b.auto = r.auto
-                    b.show = r.effectiveShow
+                if let r = replaced, (g.mode ?? .follow) == .follow {
+                    if r.show != nil || r.auto != nil || r.scale != nil {
+                        b.auto = r.auto
+                        b.show = r.effectiveShow
+                    }
+                    b.windowID = r.windowID
                 }
                 b.sensitivity = replaced?.sensitivity
                 b.overflow = replaced?.overflow

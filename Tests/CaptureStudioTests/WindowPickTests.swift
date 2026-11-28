@@ -1,0 +1,195 @@
+import Testing
+import Foundation
+import CoreGraphics
+@testable import CaptureStudio
+
+/// Part 2: picking a window explicitly (`ZoomBlock.windowID`) — scaler honours
+/// windows even when the pointer never rested on them, falls back when absent,
+/// canvas hit-testing & coordinate mapping, and block-operation semantics.
+@Suite struct WindowPickTests {
+    private let hd = CGSize(width: 1920, height: 1080)
+    private let winLeft = CGRect(x: 80, y: 120, width: 640, height: 480)
+    private let winRight = CGRect(x: 1120, y: 160, width: 680, height: 520)
+
+    private func cursorAt(_ p: CGPoint, end: Double = 10) -> [CursorSample] {
+        (0...Int(end * 60)).map { CursorSample(t: Double($0) / 60, p: p, cursor: "arrow") }
+    }
+
+    @Test func windowIDRoundTripsAndRejectsZeroOrNegative() throws {
+        let b = ZoomBlock(begin: 1, end: 5, show: .window, windowID: 42)
+        let back = try JSONDecoder().decode(ZoomBlock.self, from: JSONEncoder().encode(b))
+        #expect(back.windowID == 42)
+
+        #expect(ZoomBlock(begin: 0, end: 1, windowID: 0).windowID == nil)
+        #expect(ZoomBlock(begin: 0, end: 1, windowID: -5).windowID == nil)
+
+        let rawZero = Data(#"{"id":"\#(UUID().uuidString)","begin":0,"end":1,"windowID":0}"#.utf8)
+        #expect(try JSONDecoder().decode(ZoomBlock.self, from: rawZero).windowID == nil)
+    }
+
+    @Test func pickedWindowPointerNeverTouchedStillHoldsCameraOnPickedWindow() {
+        // Pointer stays over winRight (id 2) the ENTIRE time, while user picks
+        // winLeft (id 1) from sceneWindows.
+        let cursor = cursorAt(CGPoint(x: winRight.midX, y: winRight.midY))
+        var cfg = AutoZoomConfig()
+        cfg.windows = [WindowSpan(begin: 0, end: 10, rect: winRight, id: 2)]
+        cfg.sceneWindows = [
+            SceneWindowSpan(id: 1, begin: 0, end: 10, rect: winLeft, z: 1),
+            SceneWindowSpan(id: 2, begin: 0, end: 10, rect: winRight, z: 0),
+        ]
+        let block = ZoomBlock(begin: 1, end: 9, auto: ZoomAutoScale(min: 1.5, max: 3.0),
+                              show: .window, windowID: 1)
+
+        let x = ZoomAutoScaler.expand(blocks: [block], cursor: cursor, sourceSize: hd, config: cfg)
+        #expect(x.homeWindowID[block.id] == 1)
+        #expect(x.pickedWindowMissing.isEmpty)
+        // B1 regression: pointerHolds MUST include winLeft so ZoomShotPlanner does
+        // not drop the window bound when the pointer is over winRight.
+        #expect(!x.pointerHolds.isEmpty)
+        #expect(x.pointerHolds.allSatisfy { $0.id == 1 && $0.rect == winLeft })
+
+        // End-to-end AutoZoomTrack: rendered focus stays inside winLeft, NOT winRight!
+        let track = AutoZoomTrack.build(blocks: [block], cursorSamples: cursor,
+                                        sourceSize: hd, config: cfg)
+        let mid = AutoZoomTrack.sample(at: 5.0, track: track)
+        #expect(winLeft.contains(mid.focus), "expected focus inside winLeft, got \(mid.focus)")
+    }
+
+    @Test func pickedWindowWithBothShowZoomsOutToUnionOfPickedAndPointer() {
+        // winLeft (100..500) + pointer at (900, 360) → union fits at ~2.0× (inside 1.0–3.0).
+        let smallLeft = CGRect(x: 100, y: 200, width: 400, height: 300)
+        let ptr = CGPoint(x: 900, y: 360)
+        let cursor = cursorAt(ptr)
+        var cfg = AutoZoomConfig()
+        cfg.windows = [WindowSpan(begin: 0, end: 10, rect: winRight, id: 2)]
+        cfg.sceneWindows = [
+            SceneWindowSpan(id: 1, begin: 0, end: 10, rect: smallLeft, z: 1),
+            SceneWindowSpan(id: 2, begin: 0, end: 10, rect: winRight, z: 0),
+        ]
+        let block = ZoomBlock(begin: 1, end: 9, auto: ZoomAutoScale(min: 1.0, max: 3.0),
+                              show: .both, windowID: 1)
+        let x = ZoomAutoScaler.expand(blocks: [block], cursor: cursor, sourceSize: hd, config: cfg)
+        #expect(x.homeWindowID[block.id] == 1)
+        #expect(x.phases.contains { $0.kind == .both })
+        // Union width = 800, fit in 1920 with margin ≈ 2.05× (much wider than smallLeft alone ≈ 3.0×).
+        let bothPhase = x.phases.first { $0.kind == .both }!
+        #expect(bothPhase.scale <= 2.2)
+    }
+
+    @Test func dormantWindowIDDoesNotAffectAutoOrPointerAndAdjacentWindowStillHolds() {
+        // Side-by-side windows only 80 px apart: clicking into adjacent window 2
+        // must still emit pointerHolds for picked window 1 (P1 #3 regression).
+        let leftAdj = CGRect(x: 100, y: 200, width: 500, height: 400)
+        let rightAdj = CGRect(x: 620, y: 200, width: 500, height: 400)
+        let cursor = cursorAt(CGPoint(x: 680, y: 400)) // 80 px past leftAdj.maxX
+        var cfg = AutoZoomConfig()
+        cfg.windows = [WindowSpan(begin: 0, end: 10, rect: rightAdj, id: 2)]
+        cfg.sceneWindows = [
+            SceneWindowSpan(id: 1, begin: 0, end: 10, rect: leftAdj, z: 1),
+            SceneWindowSpan(id: 2, begin: 0, end: 10, rect: rightAdj, z: 0),
+        ]
+        let winBlock = ZoomBlock(begin: 1, end: 9, auto: ZoomAutoScale(min: 1.5, max: 3.0),
+                                 show: .window, windowID: 1)
+        let xw = ZoomAutoScaler.expand(blocks: [winBlock], cursor: cursor, sourceSize: hd, config: cfg)
+        #expect(!xw.pointerHolds.isEmpty && xw.pointerHolds.allSatisfy { $0.id == 1 })
+
+        // Dormant windowID on `.pointer` / `.auto` must NOT force picking window 1 (P1 #2 regression).
+        let autoBlock = ZoomBlock(begin: 1, end: 9, auto: ZoomAutoScale(min: 1.5, max: 3.0),
+                                  show: .auto, windowID: 1)
+        let xa = ZoomAutoScaler.expand(blocks: [autoBlock], cursor: cursor, sourceSize: hd, config: cfg)
+        #expect(xa.homeWindowID[autoBlock.id] == 2)
+        #expect(xa.pickedWindowMissing.isEmpty)
+    }
+
+    @Test func missingPickedWindowFallsBackAndFlagsPerBlockOnly() {
+        let cursor = cursorAt(CGPoint(x: winRight.midX, y: winRight.midY))
+        var cfg = AutoZoomConfig()
+        cfg.windows = [WindowSpan(begin: 0, end: 10, rect: winRight, id: 2)]
+        cfg.sceneWindows = [SceneWindowSpan(id: 2, begin: 0, end: 10, rect: winRight, z: 0)]
+        let missing = ZoomBlock(begin: 1, end: 4, auto: ZoomAutoScale(), show: .window, windowID: 99)
+        let valid = ZoomBlock(begin: 5, end: 9, auto: ZoomAutoScale(), show: .window, windowID: 2)
+
+        let x = ZoomAutoScaler.expand(blocks: [missing, valid], cursor: cursor,
+                                      sourceSize: hd, config: cfg)
+        #expect(x.pickedWindowMissing == [missing.id])
+        #expect(x.homeWindowID[missing.id] == 2)   // fell back to automatic
+        #expect(x.homeWindowID[valid.id] == 2)
+
+        let story = ZoomBlockSummary.story(of: missing, in: [missing, valid],
+                                           cursor: cursor, sourceSize: hd, config: cfg)
+        #expect(story.pickedWindowMissing)
+        #expect(story.homeWindowID == 2)
+    }
+
+    @Test func splitApplyToAllAndRedoHandleWindowIDProperly() {
+        let b1 = ZoomBlock(begin: 1, end: 6, show: .window, windowID: 7)
+        let b2 = ZoomBlock(begin: 7, end: 10, show: .window, windowID: 9)
+
+        // Split carries windowID to both halves.
+        let split = ZoomTimeline.split([b1], atTime: 3.5)
+        #expect(split.blocks.count == 2)
+        #expect(split.blocks[0].windowID == 7 && split.blocks[1].windowID == 7)
+
+        // Apply-to-all does NOT overwrite another block's windowID.
+        let applied = ZoomTimeline.applyingFollowSettings(of: b1.id, toAll: [b1, b2])
+        #expect(applied[0].windowID == 7 && applied[1].windowID == 9)
+
+        // Single-block Redo (AutoZoomSuggester.merge) preserves windowID.
+        let generated = [ZoomBlock(begin: 1, end: 6, auto: ZoomAutoScale(), show: .auto)]
+        let merged = AutoZoomSuggester.merge(existing: [b1], generated: generated,
+                                             scope: .block(b1.id))
+        #expect(merged.first?.windowID == 7)
+
+        // Touching blocks with different windowIDs are NOT grouped as one.
+        let left = ZoomBlock(begin: 1, end: 5, auto: ZoomAutoScale(), show: .window, windowID: 1)
+        let right = ZoomBlock(begin: 5, end: 9, auto: ZoomAutoScale(), show: .window, windowID: 2)
+        var cfg = AutoZoomConfig()
+        cfg.sceneWindows = [
+            SceneWindowSpan(id: 1, begin: 0, end: 10, rect: winLeft, z: 0),
+            SceneWindowSpan(id: 2, begin: 0, end: 10, rect: winRight, z: 1),
+        ]
+        let x = ZoomAutoScaler.expand(blocks: [left, right],
+                                      cursor: cursorAt(CGPoint(x: 960, y: 540)),
+                                      sourceSize: hd, config: cfg)
+        #expect(x.homeWindowID[left.id] == 1)
+        #expect(x.homeWindowID[right.id] == 2)
+    }
+
+    @Test func hitTestPrefersCurrentFrontmostWindowBeforeDimmedWindows() {
+        let shared = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+        let windows = [
+            PickableWindow(id: 10, rect: shared, z: 0, atPlayhead: false), // dimmed
+            PickableWindow(id: 20, rect: shared, z: 2, atPlayhead: true),  // behind
+            PickableWindow(id: 30, rect: shared, z: 1, atPlayhead: true),  // frontmost current
+            PickableWindow(id: 40, rect: CGRect(x: 0.8, y: 0.8, width: 0.15, height: 0.15),
+                           z: 0, atPlayhead: false),
+        ]
+        #expect(WindowPickerHitTest.pick(at: CGPoint(x: 0.4, y: 0.4), windows: windows) == 30)
+        #expect(WindowPickerHitTest.pick(at: CGPoint(x: 0.85, y: 0.85), windows: windows) == 40)
+        #expect(WindowPickerHitTest.pick(at: CGPoint(x: 0.05, y: 0.05), windows: windows) == nil)
+    }
+
+    @Test func sourceRectToCanvasHandlesOriginalCoverCropAndFitLayouts() {
+        let src = CGRect(x: 480, y: 270, width: 960, height: 540)
+        // Original 16:9
+        let orig = CompositorLayout(canvas: hd, sourceSize: hd, screenTrackID: 1)
+        #expect(StudioCompositor.sourceRectToCanvas(src, layout: orig) == src)
+
+        // 9:16 cover crop (centre 607.5×1080 of 1920×1080 mapped to 1080×1920)
+        var cover = CompositorLayout(canvas: CGSize(width: 1080, height: 1920),
+                                     sourceSize: hd, screenTrackID: 1)
+        cover.screenCrop = CGRect(x: 656.25, y: 0, width: 607.5, height: 1080)
+        let mappedCover = StudioCompositor.sourceRectToCanvas(src, layout: cover)
+        let s = CGFloat(1080.0 / 607.5)
+        #expect(abs(mappedCover.minX - (480 - 656.25) * s) < 1e-3)
+        #expect(abs(mappedCover.width - 960 * s) < 1e-3)
+
+        // 9:16 fit (letterbox)
+        var fit = CompositorLayout(canvas: CGSize(width: 1080, height: 1920),
+                                   sourceSize: hd, screenTrackID: 1)
+        fit.screenFit = CGRect(x: 0, y: 656.25, width: 1080, height: 607.5)
+        let mappedFit = StudioCompositor.sourceRectToCanvas(src, layout: fit)
+        #expect(abs(mappedFit.minX - 270) < 1e-3)
+        #expect(abs(mappedFit.minY - (656.25 + 270 * (1080.0 / 1920.0))) < 1e-3)
+    }
+}

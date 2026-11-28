@@ -718,6 +718,16 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
         return mapped.isIdentity ? .identity : mapped
     }
 
+    /// Screen-source pixel rect → canvas pixel rect (top-left origin), using
+    /// the same placement (cover-crop or fit-template) as the compositor.
+    static func sourceRectToCanvas(_ rect: CGRect, layout: CompositorLayout) -> CGRect {
+        let pl = screenPlacement(layout)
+        return CGRect(x: pl.origin.x + rect.minX * pl.scale,
+                      y: pl.origin.y + rect.minY * pl.scale,
+                      width: rect.width * pl.scale,
+                      height: rect.height * pl.scale)
+    }
+
     /// Screen-source pixel point → canvas pixel point (top-left origin), using
     /// the same scale/offset the screen image gets.
     private static func sourceToCanvas(_ p: CGPoint, layout: CompositorLayout) -> CGPoint {

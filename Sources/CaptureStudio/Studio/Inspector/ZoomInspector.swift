@@ -263,7 +263,53 @@ struct ZoomInspector: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             note(showHelp(choice))
+            if (choice == .window || choice == .both) && model.hasWindowData,
+               let block = model.selectedZoomBlock {
+                windowPickerRow(block)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func windowPickerRow(_ block: ZoomBlock) -> some View {
+        let picked = block.windowID != nil
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("Window:")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(picked ? "Picked" : "Chosen for you")
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: 4)
+                if model.isPickingZoomWindow {
+                    Button("Cancel") { model.cancelPickingZoomWindow() }
+                        .controlSize(.small)
+                } else {
+                    Button(picked ? "Pick another…" : "Pick on canvas…") {
+                        model.beginPickingZoomWindow()
+                    }
+                    .controlSize(.small)
+                    if picked {
+                        Button("Clear") { model.pickZoomWindow(nil) }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            if !model.isPickingZoomWindow {
+                Button {
+                    model.useWindowUnderPointerForSelectedZoom()
+                } label: {
+                    Label("Use window under pointer here", systemImage: "cursorarrow.click")
+                }
+                .controlSize(.small)
+                .disabled(model.windowUnderPointerAtPlayhead == nil)
+            }
+            if picked && model.selectedZoomStory?.pickedWindowMissing == true {
+                Text("That window is not on screen in this block — using the automatic choice.")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 2)
     }
 
     /// The window framings need window data; the rest always work.

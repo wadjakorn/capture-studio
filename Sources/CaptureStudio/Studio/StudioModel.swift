@@ -105,7 +105,13 @@ final class StudioModel: ObservableObject {
     // Zoom/pan timeline. Blocks drive an auto-zoom track in the compositor.
     // Persisted to edit.json.
     @Published private(set) var zoomBlocks: [ZoomBlock] = []
-    @Published var selectedZoomBlockID: UUID?
+    @Published var selectedZoomBlockID: UUID? {
+        didSet {
+            if isPickingZoomWindow && selectedZoomBlockID != oldValue {
+                cancelPickingZoomWindow()
+            }
+        }
+    }
     // Layout timeline. Each block sets the frame layout (main / camera mix) over
     // its span; uncovered gaps render blank. Empty = the whole clip uses
     // `cameraHomeLayout`. Non-overlapping. Persisted to edit.json.
@@ -1477,7 +1483,172 @@ final class StudioModel: ObservableObject {
 
     func commitZoomEdit() { saveEdit() }
 
+    /// Whether the user is actively picking a window on the canvas for the
+    /// selected zoom block (preview zoom is temporarily suspended; never affects export).
+    @Published private(set) var isPickingZoomWindow = false
+
+    func beginPickingZoomWindow() {
+        guard selectedZoomBlock != nil, hasWindowData, !isPickingZoomWindow else { return }
+        isPickingZoomWindow = true
+        rerenderPausedFrame()
+    }
+
+    func cancelPickingZoomWindow() {
+        guard isPickingZoomWindow else { return }
+        isPickingZoomWindow = false
+        rerenderPausedFrame()
+    }
+
+    /// Assign or clear (`nil`) the selected zoom block's explicit window ID.
+    func pickZoomWindow(_ windowID: Int?) {
+        let wasPicking = isPickingZoomWindow
+        isPickingZoomWindow = false
+        guard let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }) else {
+            if wasPicking { rerenderPausedFrame() }
+            return
+        }
+        let clean = windowID.flatMap { $0 > 0 ? $0 : nil }
+        guard zoomBlocks[i].windowID != clean else {
+            if wasPicking { rerenderPausedFrame() }
+            return
+        }
+        zoomBlocks[i].windowID = clean
+        rerenderPausedFrame()
+        saveEdit()
+    }
+
+    /// Window number under the pointer at the playhead, ONLY when the playhead
+    /// sits inside the visible (post-cut) span of the selected zoom block.
+    var windowUnderPointerAtPlayhead: Int? {
+        guard let b = selectedZoomBlock else { return nil }
+        let span: (begin: Double, end: Double)
+        let now: Double
+        let ptrSpans: [WindowSpan]
+        if !previewCuts.isEmpty {
+            guard let collapsed = TimelineCut.span(begin: b.begin, end: b.end, cuts: previewCuts)
+            else { return nil }
+            span = collapsed
+            now = TimelineCut.map(currentTime, cuts: previewCuts)
+            ptrSpans = WindowHints.collapsed(zoomWindows, cuts: previewCuts)
+        } else {
+            span = (b.begin, b.end)
+            now = currentTime
+            ptrSpans = zoomWindows
+        }
+        guard span.begin <= now, now < span.end,
+              let hit = ptrSpans.first(where: { $0.begin <= now && now < $0.end }),
+              hit.id > 0 else { return nil }
+        return hit.id
+    }
+
+    func useWindowUnderPointerForSelectedZoom() {
+        guard let wid = windowUnderPointerAtPlayhead else { return }
+        pickZoomWindow(wid)
+    }
+
+    /// Lightweight `CompositorLayout` carrying just the screen placement needed
+    /// to map source-pixel rects into normalized `0...1` canvas coords.
+    private func previewPlacementLayout(canvas: CGSize) -> CompositorLayout {
+        var layout = CompositorLayout(canvas: canvas, sourceSize: sourceSize,
+                                      screenCrop: cropRectInSource, screenTrackID: screenTrackID)
+        let placement = screenPlacementRects(canvas: canvas)
+        layout.screenFit = placement.fit
+        layout.screenFrame = placement.frame
+        return layout
+    }
+
+    /// Windows seen during the visible (post-cut) span of the selected zoom
+    /// block, in normalized `0...1` canvas coordinates, for `ZoomWindowPickerOverlay`.
+    var pickableZoomWindows: [PickableWindow] {
+        guard let b = selectedZoomBlock, sourceSize.width > 0, sourceSize.height > 0 else { return [] }
+        let canvas = renderSize
+        guard canvas.width > 0, canvas.height > 0 else { return [] }
+        let span: (begin: Double, end: Double)
+        let now: Double
+        let windows: [SceneWindowSpan]
+        if !previewCuts.isEmpty {
+            guard let collapsed = TimelineCut.span(begin: b.begin, end: b.end, cuts: previewCuts)
+            else { return [] }
+            span = collapsed
+            now = TimelineCut.map(currentTime, cuts: previewCuts)
+            windows = WindowHints.collapsed(sceneWindows, cuts: previewCuts)
+        } else {
+            span = (b.begin, b.end)
+            now = currentTime
+            windows = sceneWindows
+        }
+        let layout = previewPlacementLayout(canvas: canvas)
+        let overlapping = windows.filter { $0.end > span.begin + 1e-9 && $0.begin < span.end - 1e-9 }
+        guard !overlapping.isEmpty else { return [] }
+        var byID: [Int: (span: SceneWindowSpan, atPlayhead: Bool, dur: Double)] = [:]
+        for s in overlapping {
+            let atNow = s.begin <= now && now < s.end
+            let dur = min(s.end, span.end) - max(s.begin, span.begin)
+            if let existing = byID[s.id] {
+                if atNow && !existing.atPlayhead {
+                    byID[s.id] = (s, true, dur)
+                } else if atNow == existing.atPlayhead && dur > existing.dur {
+                    byID[s.id] = (s, atNow, dur)
+                }
+            } else {
+                byID[s.id] = (s, atNow, dur)
+            }
+        }
+        return byID.values.map { item in
+            let r = StudioCompositor.sourceRectToCanvas(item.span.rect, layout: layout)
+            let norm = CGRect(x: r.minX / canvas.width, y: r.minY / canvas.height,
+                              width: r.width / canvas.width, height: r.height / canvas.height)
+            return PickableWindow(id: item.span.id, rect: norm, z: item.span.z,
+                                  atPlayhead: item.atPlayhead)
+        }
+    }
+
+    /// Normalized `0...1` canvas rect of the selected `.window`/`.both` block's
+    /// active home window at the playhead (mapped through `canvasZoomAtPlayhead`),
+    /// for the passive outline overlay.
+    var selectedZoomHomeWindowRect: CGRect? {
+        guard !isPickingZoomWindow,
+              let b = selectedZoomBlock,
+              (b.mode ?? .follow) == .follow,
+              b.effectiveShow == .window || b.effectiveShow == .both,
+              let homeID = selectedZoomStory?.homeWindowID, homeID > 0,
+              sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        let canvas = renderSize
+        guard canvas.width > 0, canvas.height > 0 else { return nil }
+        let span: (begin: Double, end: Double)
+        let now: Double
+        let scene: [SceneWindowSpan]
+        let ptr: [WindowSpan]
+        if !previewCuts.isEmpty {
+            guard let collapsed = TimelineCut.span(begin: b.begin, end: b.end, cuts: previewCuts)
+            else { return nil }
+            span = collapsed
+            now = TimelineCut.map(currentTime, cuts: previewCuts)
+            scene = WindowHints.collapsed(sceneWindows, cuts: previewCuts)
+            ptr = WindowHints.collapsed(zoomWindows, cuts: previewCuts)
+        } else {
+            span = (b.begin, b.end)
+            now = currentTime
+            scene = sceneWindows
+            ptr = zoomWindows
+        }
+        guard span.begin <= now, now < span.end else { return nil }
+        let srcRect = scene.first(where: {
+            $0.id == homeID && $0.begin <= now && now < $0.end
+        })?.rect ?? ptr.first(where: {
+            $0.id == homeID && $0.begin <= now && now < $0.end
+        })?.rect
+        guard let srcRect else { return nil }
+        let layout = previewPlacementLayout(canvas: canvas)
+        let r = StudioCompositor.sourceRectToCanvas(srcRect, layout: layout)
+        let norm = CGRect(x: r.minX / canvas.width, y: r.minY / canvas.height,
+                          width: r.width / canvas.width, height: r.height / canvas.height)
+        return canvasZoomAtPlayhead.map(norm)
+    }
+
     func removeZoomBlock(_ id: UUID) {
+        if isPickingZoomWindow { cancelPickingZoomWindow() }
         let list = ZoomTimeline.remove(zoomBlocks, id: id)
         setZoomBlocks(list, select: selectedZoomBlockID == id ? nil : selectedZoomBlockID)
     }
@@ -1485,6 +1656,7 @@ final class StudioModel: ObservableObject {
     /// Select a zoom block (clears camera/text selection) and park the playhead
     /// inside its span so the preview shows the zoom.
     func selectZoomBlock(_ id: UUID?) {
+        if isPickingZoomWindow && selectedZoomBlockID != id { cancelPickingZoomWindow() }
         selectedZoomBlockID = id
         if id != nil { selectedBlockID = nil; selectedTextBlockID = nil; selectedShapeBlockID = nil; subtitleSelected = false; cameraSelected = false }
         if let id, let b = zoomBlocks.first(where: { $0.id == id }) {
@@ -1619,6 +1791,7 @@ final class StudioModel: ObservableObject {
         case .window: show = .window
         case .both: show = .both
         }
+        if isPickingZoomWindow { cancelPickingZoomWindow() }
         zoomBlocks[i].show = show
         zoomBlocks[i].mode = .follow
         applyVideoComposition()
@@ -1760,6 +1933,7 @@ final class StudioModel: ObservableObject {
     /// at the playhead — so a follow→manual switch holds exactly where follow left
     /// off (no jump).
     func setZoomMode(_ mode: ZoomMode) {
+        if isPickingZoomWindow { cancelPickingZoomWindow() }
         guard let id = selectedZoomBlockID,
               let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
         if mode == .manual, zoomBlocks[i].focusX == nil || zoomBlocks[i].focusY == nil {
@@ -2197,6 +2371,7 @@ final class StudioModel: ObservableObject {
     /// Clear every selection — camera block and text block — so the canvas has
     /// nothing selected. Backs the empty-canvas tap and the Esc key.
     func deselectAll() {
+        if isPickingZoomWindow { cancelPickingZoomWindow() }
         deselectText()
         deselectShape()
         selectedBlockID = nil
@@ -2977,7 +3152,8 @@ final class StudioModel: ObservableObject {
         rebuildPreview()
     }
 
-    private func buildVideoComposition(canvasOverride: CGSize? = nil) -> AVMutableVideoComposition? {
+    private func buildVideoComposition(canvasOverride: CGSize? = nil,
+                                       forExport: Bool = false) -> AVMutableVideoComposition? {
         guard let composition,
               let screenTrack = composition.track(withTrackID: screenTrackID) else {
             return nil
@@ -2992,7 +3168,8 @@ final class StudioModel: ObservableObject {
         if needsCompositor {
             return buildCompositorComposition(canvas: canvas, screenTrack: screenTrack,
                                               cameraTrackID: cameraShown ? cameraTrackID : nil,
-                                              composition: composition)
+                                              composition: composition,
+                                              forExport: forExport)
         }
 
         var layers: [AVMutableVideoCompositionLayerInstruction] = []
@@ -3063,7 +3240,8 @@ final class StudioModel: ObservableObject {
     private func buildCompositorComposition(canvas: CGSize,
                                             screenTrack: AVMutableCompositionTrack,
                                             cameraTrackID: CMPersistentTrackID?,
-                                            composition: AVMutableComposition) -> AVMutableVideoComposition? {
+                                            composition: AVMutableComposition,
+                                            forExport: Bool = false) -> AVMutableVideoComposition? {
         var layout = CompositorLayout(
             canvas: canvas,
             sourceSize: sourceSize,
@@ -3166,14 +3344,18 @@ final class StudioModel: ObservableObject {
 
         // Auto zoom/pan: pre-build the smoothed track from blocks + cursor
         // samples (cursor data is loaded regardless of the showCursor toggle).
-        if !zoomBlocks.isEmpty {
+        // Suspended in preview ONLY while the user is picking a window on canvas
+        // so off-frame windows are visible; exports always include the full zoom.
+        if !zoomBlocks.isEmpty && (forExport || !isPickingZoomWindow) {
             overlay.autoZoom = AutoZoomTrack.build(blocks: zoomBlocks,
                                                    cursorSamples: cursorSamples,
                                                    sourceSize: sourceSize,
                                                    config: zoomTrackConfig(canvas: canvas))
         }
 
-        zoomMappingSource = overlay.autoZoom.isEmpty ? nil : (layout, overlay.autoZoom)
+        if !forExport {
+            zoomMappingSource = overlay.autoZoom.isEmpty ? nil : (layout, overlay.autoZoom)
+        }
 
         let instruction = StudioCompositionInstruction(
             timeRange: CMTimeRange(start: .zero, duration: composition.duration),
@@ -3304,6 +3486,7 @@ final class StudioModel: ObservableObject {
     /// applied (`applyEdit` normalises/clamps) and persist it. Never calls
     /// `saveEdit()`, which would push a new step and wipe the redo stack.
     private func applyHistorySnapshot(_ s: EditState) {
+        isPickingZoomWindow = false
         applyEdit(s)
         // Unconditional: crop-aspect / compositor / segment changes all need a
         // fresh player item, and a paused frame won't repaint otherwise.
@@ -3377,6 +3560,7 @@ final class StudioModel: ObservableObject {
     func export(preset: ExportPreset, to destination: URL) {
         guard let composition else { return }
         if case .exporting = exportState { return }
+        if isPickingZoomWindow { cancelPickingZoomWindow() }
 
         let ts: (Double) -> CMTime = { CMTime(seconds: $0, preferredTimescale: 600) }
         // Fixed-size session presets letterbox a portrait renderSize, so when
@@ -3384,12 +3568,13 @@ final class StudioModel: ObservableObject {
         // and the session preset is quality-only.
         func buildVC() -> (AVMutableVideoComposition?, String?) {
             if hasReframeCanvas {
-                return (buildVideoComposition(canvasOverride: exportCanvasSize(for: preset)),
+                return (buildVideoComposition(canvasOverride: exportCanvasSize(for: preset),
+                                              forExport: true),
                         AVAssetExportPresetHighestQuality)
             }
             // Camera-only (plain or styled): export at full source resolution
             // (renderSize may be capped for smooth preview), preset scales.
-            return (buildVideoComposition(canvasOverride: sourceSize), nil)
+            return (buildVideoComposition(canvasOverride: sourceSize, forExport: true), nil)
         }
 
         // Bake any hidden ("cut") segments into the exported file: collapse a COPY

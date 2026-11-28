@@ -95,8 +95,9 @@ enum ZoomTimeline {
 
     /// Copy one block's follow sensitivity, overflow and auto-scale settings onto
     /// every block (overrides included, so nil — "use the default" / "fixed
-    /// scale" — is copied too). Scale, mode and manual targets are per-block
-    /// framing and stay untouched. No-op when `id` is not in `blocks`.
+    /// scale" — is copied too). Scale, mode, manual targets, and picked
+    /// `windowID` are per-block framing and stay untouched. No-op when `id` is
+    /// not in `blocks`.
     static func applyingFollowSettings(of id: UUID, toAll blocks: [ZoomBlock]) -> [ZoomBlock] {
         guard let src = blocks.first(where: { $0.id == id }) else { return blocks }
         let holdsWindow = holdsWindow(src)

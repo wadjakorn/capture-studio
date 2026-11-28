@@ -295,6 +295,10 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
     /// Where this block came from. nil = not recorded (a project from before
     /// this was kept).
     var made: ZoomMade?
+    /// Explicit recorded window number chosen by the user (`> 0`). nil =
+    /// automatic (longest time under the pointer). Per-block — not copied by
+    /// "apply to all".
+    var windowID: Int?
 
     /// `show`, or for a block where it was never chosen: "decide for me" with a
     /// zoom range and the pointer without.
@@ -319,12 +323,15 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         if show == nil, let legacy = auto?.legacyShow { show = legacy }
         auto?.legacyShow = nil
         made = try? c.decodeIfPresent(ZoomMade.self, forKey: .made)
+        let rawWin = try? c.decodeIfPresent(Int.self, forKey: .windowID)
+        windowID = rawWin.flatMap { $0 > 0 ? $0 : nil }
     }
 
     init(id: UUID = UUID(), begin: Double, end: Double, scale: Double? = nil,
          sensitivity: Double? = nil, overflow: Bool? = nil,
          mode: ZoomMode? = nil, focusX: Double? = nil, focusY: Double? = nil,
-         auto: ZoomAutoScale? = nil, show: ZoomShow? = nil, made: ZoomMade? = nil) {
+         auto: ZoomAutoScale? = nil, show: ZoomShow? = nil, made: ZoomMade? = nil,
+         windowID: Int? = nil) {
         self.id = id
         self.begin = begin
         self.end = end
@@ -337,6 +344,7 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         self.auto = auto
         self.show = show
         self.made = made
+        self.windowID = windowID.flatMap { $0 > 0 ? $0 : nil }
     }
 }
 

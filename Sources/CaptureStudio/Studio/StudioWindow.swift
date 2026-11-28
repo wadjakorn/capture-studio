@@ -92,8 +92,14 @@ struct StudioView: View {
                 .onTapGesture { model.deselectAll() }
             // The inline caption field owns Esc while a text block is selected.
             if model.selectedTextBlock == nil {
-                Button("") { model.deselectAll() }
-                    .keyboardShortcut(.cancelAction).opacity(0)
+                Button("") {
+                    if model.isPickingZoomWindow {
+                        model.cancelPickingZoomWindow()
+                    } else {
+                        model.deselectAll()
+                    }
+                }
+                .keyboardShortcut(.cancelAction).opacity(0)
             }
             // Block window close while exporting (minimize stays allowed).
             StudioWindowCloseGuard(isExporting: { model.isExporting })
@@ -134,6 +140,10 @@ struct StudioView: View {
                     if model.selectedZoomMode == .manual {
                         ZoomCanvasOverlay(model: model)
                     }
+                    // Passive dashed outline of the selected follow block's home window.
+                    if model.selectedZoomHomeWindowRect != nil {
+                        ZoomWindowOutlineOverlay(model: model)
+                    }
                     if model.subtitleSelected {
                         SubtitleCanvasOverlay(model: model)
                     }
@@ -147,6 +157,11 @@ struct StudioView: View {
                     // video rect while the mode is on.
                     if model.panVideoMode {
                         CropPanOverlay(model: model)
+                    }
+                    // On-canvas window picker: above all selection/crop layers so
+                    // clicks always pick a window while zoom is suspended.
+                    if model.isPickingZoomWindow {
+                        ZoomWindowPickerOverlay(model: model)
                     }
                 }
                 .scaleEffect(model.canvasZoom)
