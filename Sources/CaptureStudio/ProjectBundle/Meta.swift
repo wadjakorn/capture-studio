@@ -10,19 +10,24 @@ struct ProjectMeta: Codable, Equatable {
     var recordedAt: Date
     /// "display" | "camera". nil in legacy bundles (== "display").
     var mainSource: String? = nil
+    /// Whether key presses were kept ("off" | "noPermission" | "on", see
+    /// `KeyCapture`). nil in bundles from before this was recorded, and for
+    /// camera-main recordings.
+    var keyCapture: String? = nil
 
     init(schemaVersion: Int = 1, app: AppInfo, display: DisplayInfo, tracks: [TrackInfo],
-         recordedAt: Date, mainSource: String? = nil) {
+         recordedAt: Date, mainSource: String? = nil, keyCapture: String? = nil) {
         self.schemaVersion = schemaVersion
         self.app = app
         self.display = display
         self.tracks = tracks
         self.recordedAt = recordedAt
         self.mainSource = mainSource
+        self.keyCapture = keyCapture
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, app, display, tracks, recordedAt, mainSource
+        case schemaVersion, app, display, tracks, recordedAt, mainSource, keyCapture
     }
 
     init(from decoder: Decoder) throws {
@@ -33,6 +38,7 @@ struct ProjectMeta: Codable, Equatable {
         tracks = try c.decode([TrackInfo].self, forKey: .tracks)
         recordedAt = try c.decode(Date.self, forKey: .recordedAt)
         mainSource = try c.decodeIfPresent(String.self, forKey: .mainSource)
+        keyCapture = try? c.decodeIfPresent(String.self, forKey: .keyCapture)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -43,6 +49,7 @@ struct ProjectMeta: Codable, Equatable {
         try c.encode(tracks, forKey: .tracks)
         try c.encode(recordedAt, forKey: .recordedAt)
         try c.encodeIfPresent(mainSource, forKey: .mainSource)
+        try c.encodeIfPresent(keyCapture, forKey: .keyCapture)
     }
 
     /// The track that drives the canvas: explicit `.main` role, else first screen.

@@ -63,10 +63,29 @@ struct ZoomInspector: View {
         }
     }
 
+    /// What Auto zoom has to work from in this clip.
+    static func sources(_ keys: KeyData, or: Bool = false) -> String {
+        keys == .recorded ? (or ? "clicks or typing" : "clicks and typing") : "clicks"
+    }
+
+    /// Why this clip has no typing to zoom on, and the way out — nil when it has.
+    static func keyNote(_ keys: KeyData) -> String? {
+        switch keys {
+        case .recorded:
+            return nil
+        case .off:
+            return "Key presses were not recorded for this clip, so Auto zoom works from clicks alone. To zoom on typing too, tick Record key presses before recording."
+        case .noPermission:
+            return "Key presses could not be recorded for this clip: Input Monitoring was not allowed. Auto zoom works from clicks alone. Allow it from the recorder's Record key presses row, then record again."
+        case .none:
+            return "This clip has no key presses recorded, so Auto zoom works from clicks alone. To zoom on typing too, tick Record key presses before recording."
+        }
+    }
+
     private var emptyPrompt: String {
         if !model.hasCursorData { return "Zoom needs pointer data from a screen recording." }
         if model.zoomBlocks.isEmpty {
-            return "Press Auto zoom to make zoom blocks from your clicks and typing, or add one at the playhead."
+            return "Press Auto zoom to make zoom blocks from your \(Self.sources(model.keyData)), or add one at the playhead."
         }
         return "Select a zoom block on the timeline to adjust it."
     }
@@ -84,7 +103,7 @@ struct ZoomInspector: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canAutoZoom || model.autoZoomAnalysisProgress != nil)
                 .help(model.canAutoZoom
-                      ? "Make zoom blocks from the clicks and typing in this recording"
+                      ? "Make zoom blocks from the \(Self.sources(model.keyData)) in this recording"
                       : "Zoom needs pointer data from a screen recording")
                 .confirmationDialog("Replace \(model.zoomBlocks.count) zoom blocks?",
                                     isPresented: $confirmReplaceAll, titleVisibility: .visible) {
@@ -118,7 +137,12 @@ struct ZoomInspector: View {
                 note("The zoom blocks changed while the video was analysed, so nothing was replaced. Press Auto zoom again.")
             }
             if autoZoomFoundNothing {
-                note("Nothing to zoom on here — no clicks or typing in range, or the range is too short.")
+                note("Nothing to zoom on here — no \(Self.sources(model.keyData, or: true)) in range, or the range is too short.")
+            }
+            // Only where Auto zoom applies (a screen recording with pointer data).
+            if model.hasCursorData, let why = Self.keyNote(model.keyData) { note(why) }
+            if model.holdsKeyCodes {
+                note("This project file holds which keys were pressed while recording (it was made with an earlier version). Anyone you send the project to gets them; exported videos do not contain them.")
             }
         }
     }

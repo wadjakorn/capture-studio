@@ -827,8 +827,13 @@ final class StudioModel: ObservableObject {
             cursorSamples = []; clickSamples = []; zoomActivity = ZoomActivity()
             mouseDownTimes = []
             zoomWindows = []
+            keyData = KeyData.of(meta: meta?.keyCapture, hasKeyEvents: false)
+            holdsKeyCodes = false
             return
         }
+        keyData = KeyData.of(meta: meta?.keyCapture,
+                             hasKeyEvents: events.contains { $0.e == .key })
+        holdsKeyCodes = events.contains { $0.keyCode != nil }
         let s = CursorOverlay.samples(from: events, display: display, sourceSize: sourceSize)
         zoomActivity = ZoomActivity.from(events: events, display: display,
                                          sourceSize: sourceSize).trimmed(to: duration)
@@ -1254,6 +1259,13 @@ final class StudioModel: ObservableObject {
         }
         setZoomBlocks(ZoomTimeline.applyingFollowSettings(of: id, toAll: zoomBlocks), select: id)
     }
+
+    /// What this clip holds about key presses — why Auto zoom can or cannot
+    /// follow typing here.
+    @Published private(set) var keyData = KeyData.none
+    /// The clip's events say which keys were pressed (clips recorded by a
+    /// version before key codes stopped being kept).
+    @Published private(set) var holdsKeyCodes = false
 
     /// What the user did during the recording (clicks, drags, typing, scrolls) —
     /// the input to "Auto zoom". Loaded with the cursor samples.

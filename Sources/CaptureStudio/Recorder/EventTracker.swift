@@ -4,7 +4,8 @@ import CoreMedia
 
 /// Captures cursor positions (fixed 60Hz sampling — NOT coalesced mouseMoved
 /// events, fixed-rate samples are what smoothing interpolation needs later),
-/// clicks, scrolls, and key presses. Timestamps are host-clock seconds,
+/// clicks, scrolls, and — only when the user asked for it — when keys were
+/// pressed (with their modifiers; never which key). Timestamps are host-clock seconds,
 /// converted to screen-relative `t` when written at stop.
 ///
 /// Events are held in memory (~few MB/hour) and written once at finalize.
@@ -27,7 +28,11 @@ final class EventTracker {
         CMClockGetTime(CMClockGetHostTimeClock()).seconds
     }
 
-    func start() {
+    /// `recordKeys`: the user ticked "Record key presses" and Input Monitoring
+    /// is allowed (see `KeyCapture`). Otherwise no key monitor of any kind is
+    /// registered — not the global one, and not the local one that would see
+    /// keys typed in our own windows without any permission.
+    func start(recordKeys: Bool = false) {
         guard !isTracking else { return }
         isTracking = true
         events.removeAll()
@@ -48,11 +53,22 @@ final class EventTracker {
         addMonitor(for: [.scrollWheel]) { [weak self] event in
             self?.append(.scroll, from: event, dx: event.scrollingDeltaX, dy: event.scrollingDeltaY)
         }
-        // Fires only if Input Monitoring permission is granted; otherwise the
-        // monitor is silently inert — recording proceeds without key data.
-        addMonitor(for: [.keyDown]) { [weak self] event in
-            self?.append(.key, from: event, keyCode: Int(event.keyCode), mods: Self.modNames(event.modifierFlags))
+        if Self.observesKeys(recordKeys: recordKeys) {
+            // The time and the modifiers only: enough to tell typing from a
+            // shortcut. Which key it was is not kept.
+            addMonitor(for: [.keyDown]) { [weak self] event in
+                self?.append(.key, from: event, mods: Self.modNames(event.modifierFlags))
+            }
         }
+    }
+
+    /// The one gate for observing key presses: only when asked to.
+    nonisolated static func observesKeys(recordKeys: Bool) -> Bool { recordKeys }
+
+    /// What a key press becomes in `events.jsonl`: when, where the pointer
+    /// was, and the modifiers. There is no way to pass a key code.
+    nonisolated static func keyLine(x: Double, y: Double, mods: [String]?) -> EventLine {
+        EventLine(t: 0, e: .key, x: x, y: y, mods: mods)
     }
 
     /// Stops tracking and writes events.jsonl with t relative to the screen
@@ -110,14 +126,14 @@ final class EventTracker {
 
     private func append(_ kind: EventLine.Kind, from event: NSEvent,
                         btn: String? = nil, dx: Double? = nil, dy: Double? = nil,
-                        keyCode: Int? = nil, mods: [String]? = nil) {
+                        mods: [String]? = nil) {
         guard isTracking else { return }
         let location = cgPoint(fromCocoa: NSEvent.mouseLocation)
-        events.append(RawEvent(
-            hostTime: Self.nowHostTime(),
-            line: EventLine(t: 0, e: kind, x: location.x, y: location.y,
-                            btn: btn, dx: dx, dy: dy, keyCode: keyCode, mods: mods)
-        ))
+        let line = kind == .key
+            ? Self.keyLine(x: location.x, y: location.y, mods: mods)
+            : EventLine(t: 0, e: kind, x: location.x, y: location.y,
+                        btn: btn, dx: dx, dy: dy, mods: mods)
+        events.append(RawEvent(hostTime: Self.nowHostTime(), line: line))
     }
 
     // MARK: - Helpers

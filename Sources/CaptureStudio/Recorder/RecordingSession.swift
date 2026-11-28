@@ -172,6 +172,8 @@ final class RecordingSession: ObservableObject {
     private var armedAreaSelection: AreaSelection = .unavailable
     private let eventTracker = EventTracker()
     private let windowTracker = WindowTracker()
+    /// What this recording does about key presses (written to meta.json).
+    private var keyCapture: KeyCapture?
     private var displayInfo: DisplayInfo?
     /// Region being recorded (display-local points), stashed at arm time so the
     /// countdown overlay can center on it. nil = full display.
@@ -990,7 +992,11 @@ final class RecordingSession: ObservableObject {
 
         // Cursor/click events only make sense against a captured display.
         if !armedMain.isCamera {
-            eventTracker.start()
+            // Read here, never requested here: nothing prompts while recording.
+            let keys = KeyCapture.mode(wanted: AppSettings.recordKeyPresses,
+                                       permission: InputMonitoring.status(), cameraMain: false)
+            keyCapture = keys
+            eventTracker.start(recordKeys: keys == .on)
             if let d = displayInfo {
                 windowTracker.start(captured: CGRect(x: d.originX, y: d.originY,
                                                      width: d.pointWidth, height: d.pointHeight))
@@ -1368,6 +1374,9 @@ final class RecordingSession: ObservableObject {
         }
 
         guard let bundle, let screenRecorder, let displayInfo else {
+            // Leave no monitor registered: a tracker still running would keep
+            // its (key) monitors into the next recording.
+            eventTracker.cancel()
             windowTracker.cancel()
             fail("Internal error: no active recording.")
             return
@@ -1425,7 +1434,8 @@ final class RecordingSession: ObservableObject {
                 display: displayInfo,
                 tracks: tracks,
                 recordedAt: Date(),
-                mainSource: "display"
+                mainSource: "display",
+                keyCapture: keyCapture?.rawValue
             )
             try completeSave(bundle: bundle, meta: meta, streamError: streamError)
         } catch {

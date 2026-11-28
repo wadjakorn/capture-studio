@@ -43,6 +43,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Capture Studio records your camera alongside the screen so you can edit them separately.</string>
+	<key>NSInputMonitoringUsageDescription</key>
+	<string>Capture Studio checks when you press keys (not which keys) so Auto zoom can follow your typing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Capture Studio finds Capture Studio Phone on your Wi-Fi to use your phone as a camera and microphone.</string>
 	<key>NSMicrophoneUsageDescription</key>

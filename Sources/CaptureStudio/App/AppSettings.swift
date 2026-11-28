@@ -27,6 +27,19 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "recordSystemAudio") }
     }
 
+    /// Keep when keys were pressed (and their modifiers) in display recordings,
+    /// so the editor can zoom on typing. Off unless the user ticks it; also
+    /// what a hotkey-started recording uses.
+    static var recordKeyPresses: Bool {
+        get { defaults.object(forKey: "recordKeyPresses") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordKeyPresses") }
+    }
+
+    /// The user has made that choice (either way) at least once.
+    static var recordKeyPressesChosen: Bool {
+        defaults.object(forKey: "recordKeyPresses") != nil
+    }
+
     /// Set once the app has asked for Screen Recording (preflight can't distinguish
     /// "never asked" from "denied").
     static var screenRecordingRequested: Bool {
