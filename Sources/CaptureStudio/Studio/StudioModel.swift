@@ -271,6 +271,7 @@ final class StudioModel: ObservableObject {
         c.reveals = zoomReveals
         c.windows = zoomWindows
         c.sceneWindows = sceneWindows
+        c.appearances = zoomAppearances
         return c
     }
     var selectedBlock: CameraBlock? {
@@ -836,6 +837,7 @@ final class StudioModel: ObservableObject {
             zoomWindows = []
             sceneWindows = []
             sceneWindowEvents = []
+            zoomAppearances = []
             keyData = KeyData.of(meta: meta?.keyCapture, hasKeyEvents: false)
             holdsKeyCodes = false
             return
@@ -862,10 +864,20 @@ final class StudioModel: ObservableObject {
                 ? WindowHints.sceneSpansFromPointer(zoomWindows)
                 : WindowHints.sceneSpans(events: decoded.scene, display: display,
                                          sourceSize: sourceSize, duration: dur)
+            if decoded.scene.isEmpty {
+                zoomAppearances = []
+            } else {
+                let allLayerSpans = WindowHints.sceneSpans(
+                    events: decoded.scene, display: display, sourceSize: sourceSize,
+                    duration: dur, layers: 0...8, minStable: 0, maxCoverage: .infinity)
+                zoomAppearances = ContentHints.appearances(
+                    sceneSpans: allLayerSpans, sourceSize: sourceSize)
+            }
         } else {
             zoomWindows = []
             sceneWindowEvents = []
             sceneWindows = []
+            zoomAppearances = []
         }
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
@@ -1336,6 +1348,9 @@ final class StudioModel: ObservableObject {
     /// Whether this clip has native 0b scene-window data (not just legacy
     /// pointer-window fallback).
     var hasSceneWindowData: Bool { !sceneWindowEvents.isEmpty }
+    /// Newly appeared windows / floating panels (layers 0…8) in master time,
+    /// remapped inside `withCollapsedTimeline`.
+    private var zoomAppearances: [Appearance] = []
     /// When the whole screen redrew, in master time.
     private var zoomWideMoments: [Double] = []
     /// The main video has been analysed (this session or from the bundle cache).
@@ -1442,7 +1457,7 @@ final class StudioModel: ObservableObject {
         suggest.viewSize = zoomTrackConfig(canvas: previewCanvasSize).viewSize
         suggest.defaultScale = autoZoomConfig.defaultScale
         // A range needs something to fit the zoom to.
-        let canFit = hasWindowData || hasContentAnalysis
+        let canFit = hasWindowData || hasSceneWindowData || hasContentAnalysis
         suggest.auto = zoomDefaultOneLevel == true || !canFit
             ? nil : (zoomDefaultAuto ?? ZoomAutoScale())
         suggest.show = zoomDefaultShow ?? .auto
@@ -1707,7 +1722,8 @@ final class StudioModel: ObservableObject {
         guard let id = selectedZoomBlockID,
               let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
         zoomBlocks[i].auto = auto.map {
-            ZoomAutoScale(min: $0.min, max: $0.max, fitReveals: $0.fitReveals)
+            ZoomAutoScale(min: $0.min, max: $0.max, fitReveals: $0.fitReveals,
+                          fitAppearances: $0.fitAppearances)
         }
         applyVideoComposition()
     }
@@ -1750,7 +1766,8 @@ final class StudioModel: ObservableObject {
             let level = max(ZoomBlock.minScale, b.scale ?? autoZoomConfig.defaultScale)
             zoomBlocks[i].auto = ZoomAutoScale(min: min(start.min, level),
                                                max: max(start.max, level),
-                                               fitReveals: start.fitReveals)
+                                               fitReveals: start.fitReveals,
+                                               fitAppearances: start.fitAppearances)
         } else {
             zoomBlocks[i].scale = shownZoomLevel(of: b)
             zoomBlocks[i].auto = nil
@@ -1810,6 +1827,7 @@ final class StudioModel: ObservableObject {
         let key = ZoomStoryKey(id: b.id, blocks: zoomBlocks, cuts: previewCuts,
                                canvas: previewCanvasSize, windows: zoomWindows.count,
                                sceneWindows: sceneWindows.count, reveals: zoomReveals.count,
+                               appearances: zoomAppearances.count,
                                defaults: autoZoomConfig.defaultScale,
                                defaultOverflow: autoZoomConfig.defaultOverflow,
                                defaultSensitivity: autoZoomConfig.defaultSensitivity,
@@ -1831,6 +1849,7 @@ final class StudioModel: ObservableObject {
         var windows: Int
         var sceneWindows: Int
         var reveals: Int
+        var appearances: Int
         var defaults: Double
         var defaultOverflow: Bool
         var defaultSensitivity: Double
@@ -3668,11 +3687,13 @@ final class StudioModel: ObservableObject {
         let snapReveals = zoomReveals
         let snapWindows = zoomWindows
         let snapSceneWindows = sceneWindows
+        let snapAppearances = zoomAppearances
         let snapCutTimes = collapsedCutTimes
         defer {
             zoomReveals = snapReveals
             zoomWindows = snapWindows
             sceneWindows = snapSceneWindows
+            zoomAppearances = snapAppearances
             collapsedCutTimes = snapCutTimes
             composition = snapComposition
             duration = snapDuration
@@ -3704,10 +3725,12 @@ final class StudioModel: ObservableObject {
         collapsedHints.windows = snapWindows
         collapsedHints.sceneWindows = snapSceneWindows
         collapsedHints.reveals = snapReveals
+        collapsedHints.appearances = snapAppearances
         collapsedHints = collapsedHints.collapsed(cuts: cuts)
         zoomReveals = collapsedHints.reveals
         zoomWindows = collapsedHints.windows
         sceneWindows = collapsedHints.sceneWindows
+        zoomAppearances = collapsedHints.appearances
         return body()
     }
 

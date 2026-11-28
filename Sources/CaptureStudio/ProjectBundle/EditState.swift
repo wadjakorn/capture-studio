@@ -408,20 +408,25 @@ struct ZoomAutoScale: Codable, Equatable {
     var max: Double
     /// Make room for what a click opened (menus, popovers, dialogs).
     var fitReveals: Bool
+    /// Make room when a new window or floating sheet/notification appears on screen.
+    var fitAppearances: Bool
     /// Read from projects saved before `ZoomBlock.show` existed, moved onto the
     /// block when it is decoded (see `ZoomBlock.init(from:)`); never written.
     fileprivate(set) var legacyShow: ZoomShow?
 
     init(min: Double = ZoomAutoScale.defaultMin, max: Double = ZoomAutoScale.defaultMax,
-         fitReveals: Bool = true) {
+         fitReveals: Bool = true, fitAppearances: Bool = false) {
         let lo = Swift.min(Swift.max(min, Self.scaleLimits.lowerBound), Self.scaleLimits.upperBound)
         let hi = Swift.min(Swift.max(max, Self.scaleLimits.lowerBound), Self.scaleLimits.upperBound)
         self.min = Swift.min(lo, hi)
         self.max = Swift.max(lo, hi)
         self.fitReveals = fitReveals
+        self.fitAppearances = fitAppearances
     }
 
-    private enum CodingKeys: String, CodingKey { case min, max, fitReveals, fitWindow, leave }
+    private enum CodingKeys: String, CodingKey {
+        case min, max, fitReveals, fitAppearances, fitWindow, leave
+    }
 
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -430,7 +435,8 @@ struct ZoomAutoScale: Codable, Equatable {
         }
         self.init(min: (try? c.decode(Double.self, forKey: .min)) ?? Self.defaultMin,
                   max: (try? c.decode(Double.self, forKey: .max)) ?? Self.defaultMax,
-                  fitReveals: (try? c.decode(Bool.self, forKey: .fitReveals)) ?? true)
+                  fitReveals: (try? c.decode(Bool.self, forKey: .fitReveals)) ?? true,
+                  fitAppearances: (try? c.decode(Bool.self, forKey: .fitAppearances)) ?? false)
         if let leave = try? c.decode(ZoomShow.self, forKey: .leave) { legacyShow = leave }
     }
 
@@ -439,6 +445,7 @@ struct ZoomAutoScale: Codable, Equatable {
         try c.encode(min, forKey: .min)
         try c.encode(max, forKey: .max)
         try c.encode(fitReveals, forKey: .fitReveals)
+        try c.encode(fitAppearances, forKey: .fitAppearances)
     }
 }
 

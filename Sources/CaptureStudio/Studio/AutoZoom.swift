@@ -57,6 +57,9 @@ struct AutoZoomConfig {
     /// All visible ordinary windows on the track's timeline (from 0b's scene
     /// log, falling back to `windows` on legacy clips).
     var sceneWindows: [SceneWindowSpan] = []
+    /// New windows / floating panels that appeared during the recording (on the
+    /// track's timeline), used when `ZoomAutoScale.fitAppearances` is enabled.
+    var appearances: [Appearance] = []
     /// Filled in by `ZoomAutoScaler` (not for callers): block boundaries where
     /// an auto block changes scale — eased over a ramp instead of the short
     /// blend between two user blocks.
@@ -70,6 +73,9 @@ struct AutoZoomConfig {
     /// Filled in by `ZoomAutoScaler`: piece IDs produced by expanding an auto
     /// block, so a 1.0× piece of an auto block still recentres cleanly.
     var expandedBlockIDs: Set<UUID> = []
+    /// Filled in by `ZoomAutoScaler`: framing rects for acted appearances on
+    /// overflow blocks so the shot leans to keep the appeared window on screen.
+    var appearanceLeans: [WindowSpan] = []
 
     /// Returns a copy with all master-timeline hints mapped onto the cut
     /// timeline. Shared by `StudioModel` (preview + export) and
@@ -82,6 +88,14 @@ struct AutoZoomConfig {
         c.sceneWindows = WindowHints.collapsed(sceneWindows, cuts: cuts)
         c.reveals = reveals.compactMap { r in
             TimelineCut.point(r.t, cuts: cuts).map { var n = r; n.t = $0; return n }
+        }
+        c.appearances = appearances.compactMap { a in
+            guard let t0 = TimelineCut.point(a.t0, cuts: cuts),
+                  let span = TimelineCut.span(begin: a.t0, end: a.t1, cuts: cuts) else { return nil }
+            var n = a
+            n.t0 = t0
+            n.t1 = max(t0, span.end)
+            return n
         }
         c.discontinuities = AutoZoomTrack.collapsedCutTimes(cuts)
         return c
@@ -116,6 +130,7 @@ enum AutoZoomTrack {
             config.pointerHolds = x.pointerHolds
             config.windowOnly = x.windowOnly
             config.expandedBlockIDs = x.expandedBlockIDs
+            config.appearanceLeans = x.appearanceLeans
         }
         let sorted = blocks.filter { $0.end - $0.begin > 0 }
             .sorted { $0.begin < $1.begin }
@@ -238,6 +253,16 @@ enum AutoZoomTrack {
             // "The window" means the window: nothing else pulls the frame.
             if config.windowOnly.contains(where: { $0.begin <= t && t < $0.end }) { return nil }
             var union: CGRect?
+            if geo.overflow, !config.appearanceLeans.isEmpty {
+                for span in config.appearanceLeans where span.begin <= t && t < span.end {
+                    let rect = span.rect.intersection(geo.cursorBounds)
+                    guard !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+                    let next = union.map { $0.union(rect) } ?? rect
+                    guard next.width <= geo.half.width * 2, next.height <= geo.half.height * 2
+                    else { continue }
+                    union = next
+                }
+            }
             for r in reveals where r.t >= t - config.revealLag && r.t <= t + config.revealLead {
                 // No pairing across a picture cut.
                 if breaks.contains(where: { ($0 > t && $0 <= r.t) || ($0 > r.t && $0 <= t) }) {
@@ -348,7 +373,8 @@ enum AutoZoomTrack {
                     cursor: cur, begin: block.begin, end: block.end,
                     start: prevMode == .follow && !cutAtBegin ? lastAim : nil, half: geo.half,
                     tuning: geo.tuning, reach: geo.reach, breaks: breaks, step: config.step,
-                    lean: reveals.isEmpty ? nil : { leanTarget(at: $0, geo: geo) },
+                    lean: (reveals.isEmpty && config.appearanceLeans.isEmpty)
+                        ? nil : { leanTarget(at: $0, geo: geo) },
                     bound: bound)
                 if let firstShot = shots.first {
                     if !haveOrigin {

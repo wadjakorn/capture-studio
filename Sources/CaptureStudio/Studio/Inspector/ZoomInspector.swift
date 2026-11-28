@@ -199,6 +199,16 @@ struct ZoomInspector: View {
         return "Leans toward what a click opened at \(shown)\(more)."
     }
 
+    /// Times at which the block zoomed out for something that appeared.
+    static func appearanceLine(_ times: [Double]) -> String? {
+        var clocks: [String] = []
+        for t in times.sorted() where clocks.last != clock(t) { clocks.append(clock(t)) }
+        guard !clocks.isEmpty else { return nil }
+        let shown = clocks.prefix(4).joined(separator: ", ")
+        let more = clocks.count > 4 ? " and \(clocks.count - 4) more" : ""
+        return "Made room for something that appeared at \(shown)\(more)."
+    }
+
     /// What this block actually does — so "what is it following?" has an answer
     /// without playing it.
     @ViewBuilder
@@ -212,6 +222,7 @@ struct ZoomInspector: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let leans = Self.leanLine(story.leans) { note(leans) }
+                if let apps = Self.appearanceLine(story.appearances) { note(apps) }
             }
         }
     }
@@ -375,8 +386,8 @@ struct ZoomInspector: View {
     @ViewBuilder
     private func zoomSection(_ block: ZoomBlock) -> some View {
         let spot = model.selectedZoomShowChoice == .spot
-        // A range needs something to fit: window data or an analysed video.
-        let nothingToFit = !model.hasWindowData && !model.hasContentAnalysis
+        // A range needs something to fit: window data, scene windows, or an analysed video.
+        let nothingToFit = !model.hasWindowData && !model.hasSceneWindowData && !model.hasContentAnalysis
         let ranged = !spot && block.auto != nil
         VStack(alignment: .leading, spacing: 6) {
             heading("Zoom", "arrow.up.left.and.arrow.down.right")
@@ -423,6 +434,21 @@ struct ZoomInspector: View {
                     .disabled(!model.hasContentAnalysis)
                 if !model.hasContentAnalysis {
                     analyseRow("Needs the video analysed for what clicks open.")
+                }
+                let windowOnly = model.selectedZoomShowChoice == .window
+                inspectorToggleRow("Make room for things that appear",
+                                   isOn: Binding(get: { auto.fitAppearances && model.hasSceneWindowData && !windowOnly },
+                                                 set: { on in
+                                                     var a = auto
+                                                     a.fitAppearances = on
+                                                     model.setZoomAuto(a)
+                                                     model.commitZoomEdit()
+                                                 }))
+                    .disabled(!model.hasSceneWindowData || windowOnly)
+                if !model.hasSceneWindowData {
+                    note("Needs a recording made with this version (records visible windows).")
+                } else if windowOnly {
+                    note("Turned off while Show is set to The window.")
                 }
                 if nothingToFit {
                     note("Nothing to fit the zoom to yet in this recording, so it stays at one level.")

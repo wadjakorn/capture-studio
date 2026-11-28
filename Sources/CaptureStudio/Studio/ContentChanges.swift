@@ -227,6 +227,20 @@ struct Reveal: Equatable {
     var rect: CGRect
 }
 
+/// Something that appeared on screen without needing a click — currently new
+/// windows / floating sheets / panels recorded by the window-server scene log
+/// (frame-diff spontaneous appearances were measured in Step A and rejected for
+/// Dock / animation noise). Coordinates are source pixels.
+struct Appearance: Equatable {
+    enum Source: Equatable {
+        case window
+    }
+    var t0: Double
+    var t1: Double
+    var rect: CGRect
+    var source: Source = .window
+}
+
 /// Readings of the change events that auto zoom acts on. Pure — unit-tested.
 enum ContentHints {
     /// An event covering at least this much of the picture is a redraw of the
@@ -282,5 +296,59 @@ enum ContentHints {
             if let union { out.append(Reveal(t: click.t, click: click.p, rect: union)) }
         }
         return out
+    }
+
+    /// Windows (layers `0...8`: ordinary windows, sheets, floating panels,
+    /// popovers, notifications) that newly appear during the recording and stay
+    /// visible for at least `minStable`. Consecutive spans of the same window
+    /// separated by `<= reappearGap` (moves/resizes or brief flickers) are one
+    /// lifecycle so a moving window never triggers a false appearance.
+    static func appearances(sceneSpans: [SceneWindowSpan], sourceSize: CGSize,
+                            initialGrace: Double = 0.25, minStable: Double = 0.6,
+                            maxCoverage: Double = wideCoverage,
+                            reappearGap: Double = 0.5) -> [Appearance] {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return [] }
+        let srcArea = Double(sourceSize.width * sourceSize.height)
+        // If the first scene sample arrived slightly after t=0 (e.g. at 0.6s,
+        // beyond WindowHints.leadIn), still treat windows present on that first
+        // sample as already open — without suppressing a first window that
+        // genuinely opens later on a blank desktop.
+        let earliestSeen = sceneSpans.map(\.begin).min() ?? 0
+        let initialCutoff = earliestSeen <= 1.0 ? max(initialGrace, earliestSeen + 0.05) : initialGrace
+        let byID = Dictionary(grouping: sceneSpans, by: \.id)
+        var out: [Appearance] = []
+        for (_, spans) in byID {
+            let sorted = spans.sorted { $0.begin < $1.begin }
+            var i = 0
+            while i < sorted.count {
+                let first = sorted[i]
+                var end = first.end
+                var j = i + 1
+                while j < sorted.count, sorted[j].begin <= end + reappearGap + 1e-9 {
+                    end = max(end, sorted[j].end)
+                    j += 1
+                }
+                let run = sorted[i..<j]
+                defer { i = j }
+                guard first.begin > initialCutoff + 1e-9 else { continue }
+                guard end - first.begin >= minStable - 1e-9 else { continue }
+                // Use the settled (longest-held) span's rect so slide-in / grow-in
+                // animation slivers neither under-frame nor evade `maxCoverage`.
+                let settled = run.max { a, b in
+                    let da = a.end - a.begin, db = b.end - b.begin
+                    if abs(da - db) > 1e-9 { return da < db }
+                    return a.begin > b.begin
+                } ?? first
+                let rect = settled.rect
+                guard rect.width > 0, rect.height > 0 else { continue }
+                let coverage = Double(rect.width * rect.height) / srcArea
+                guard coverage < maxCoverage else { continue }
+                out.append(Appearance(t0: first.begin, t1: end, rect: rect, source: .window))
+            }
+        }
+        return out.sorted {
+            ($0.t0, $0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height)
+                < ($1.t0, $1.rect.minX, $1.rect.minY, $1.rect.width, $1.rect.height)
+        }
     }
 }

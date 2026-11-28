@@ -29,6 +29,8 @@ struct ZoomBlockStory: Equatable {
     /// Times of clicks whose opened content (a menu, a popover, a tooltip)
     /// the picture leans toward during the block.
     var leans: [Double] = []
+    /// Times of newly appeared windows/sheets for which the block zoomed out.
+    var appearances: [Double] = []
     /// Resolved home window ID for this block, if any.
     var homeWindowID: Int? = nil
     /// True when the block has an explicit `windowID` that never appeared on
@@ -110,12 +112,15 @@ enum ZoomBlockSummary {
             return Double(r.rect.width) <= Double(view.width) / scale
                 && Double(r.rect.height) <= Double(view.height) / scale
         }.map { master($0.t) }.sorted()
+        let appearances = (x.actedAppearances[block.id] ?? [])
+            .map { master($0) }.sorted()
         return ZoomBlockStory(
             phases: phases.map {
                 ZoomPhase(begin: master($0.begin), end: master($0.end), kind: $0.kind,
                           scale: $0.scale)
             },
             leans: leans,
+            appearances: appearances,
             homeWindowID: x.homeWindowID[block.id],
             pickedWindowMissing: x.pickedWindowMissing.contains(block.id))
     }

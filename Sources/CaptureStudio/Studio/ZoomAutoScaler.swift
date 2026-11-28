@@ -23,6 +23,10 @@ enum ZoomAutoScaler {
     static let minKeptTrip = 0.5
     /// How long the frame makes room for what a click opened.
     static let revealHold = 2.5
+    /// Bounds on how long the frame zooms out for a newly appeared window:
+    /// long enough to read, never locking a whole block zoomed out.
+    static let minAppearanceHold = 2.0
+    static let maxAppearanceHold = 4.0
 
     struct Expansion: Equatable {
         /// The blocks with every auto block replaced by its pieces.
@@ -50,6 +54,13 @@ enum ZoomAutoScaler {
         /// Original block UUIDs whose explicit `windowID` was not on screen in
         /// their stretch (fell back to automatic selection).
         var pickedWindowMissing: Set<UUID> = []
+        /// Appearance timestamps (on the expand timeline) that actually lowered
+        /// a block's final scale (for the editor's "In this block" summary).
+        var actedAppearances: [UUID: [Double]] = [:]
+        /// Framing rects for acted appearances on overflow blocks (where
+        /// `windowBound` is inactive, so `AutoZoomTrack`'s lean brings the
+        /// appeared window into view).
+        var appearanceLeans: [WindowSpan] = []
     }
 
     /// Bare scale (`view / subject`) with no margin. Pure — shared by `fitScale`
@@ -122,11 +133,12 @@ enum ZoomAutoScaler {
         var min: Double
         var max: Double
         var fitReveals: Bool
+        var fitAppearances: Bool
         var show: ZoomShow
     }
 
     /// A stretch of time at one scale.
-    private struct Piece {
+    private struct Piece: Equatable {
         var begin: Double
         var end: Double
         var scale: Double
@@ -144,8 +156,9 @@ enum ZoomAutoScaler {
         let show = first.effectiveShow
         let level = Swift.max(ZoomBlock.minScale, first.scale ?? config.defaultScale)
         let auto = first.auto.map {
-            Settings(min: $0.min, max: $0.max, fitReveals: $0.fitReveals, show: show)
-        } ?? Settings(min: level, max: level, fitReveals: false, show: show)
+            Settings(min: $0.min, max: $0.max, fitReveals: $0.fitReveals,
+                     fitAppearances: $0.fitAppearances, show: show)
+        } ?? Settings(min: level, max: level, fitReveals: false, fitAppearances: false, show: show)
         let g0 = first.begin, g1 = last.end
         let full = CGRect(origin: .zero, size: sourceSize)
         let content = (config.contentRect ?? full).standardized
@@ -477,7 +490,95 @@ enum ZoomAutoScaler {
             pieces = lowered
         }
 
+        // --- Make room for newly appeared windows (only ever by zooming out) -------
+        struct CandidateAppearance {
+            var t0: Double
+            var begin: Double
+            var end: Double
+            var need: Double
+            var subject: CGRect
+        }
+        var candidateAppearances: [CandidateAppearance] = []
+        let baselineCalm = auto.fitAppearances && show != .window && !config.appearances.isEmpty
+            ? calm(pieces) : []
+        if auto.fitAppearances && show != .window && !config.appearances.isEmpty {
+            let subjects: [(begin: Double, end: Double, rect: CGRect?)] =
+                both.map { ($0.span.begin, $0.span.end, Optional($0.span.rect)) }
+                + held.map { ($0.begin, $0.end, Optional($0.rect)) }
+            let cuts = config.discontinuities.sorted()
+            var lowered = pieces
+            for app in config.appearances.sorted(by: { $0.t0 < $1.t0 })
+            where app.t0 >= g0 - 1e-9 && app.t0 < g1 - 1e-9 {
+                guard let shown = clip(app.rect) else { continue }
+                let around = subjects.first { $0.begin <= app.t0 && app.t0 < $0.end }
+                    .flatMap { $0.rect }
+                    ?? pointerBox(Swift.max(app.t0 - 0.05, g0), Swift.min(app.t0 + 0.05, g1))
+                let subject = around.map { $0.union(shown) } ?? shown
+                guard fits(subject), let need = fit(subject) else { continue }
+                let hold = Swift.min(Swift.max(app.t1 - app.t0, minAppearanceHold), maxAppearanceHold)
+                let a = Swift.max(app.t0, g0)
+                // Never carry an appearance zoom-out across a timeline cut into
+                // a different post-cut scene.
+                let nextCut = cuts.first { $0 > a + 1e-9 } ?? g1
+                let b = Swift.min(app.t0 + hold, Swift.min(g1, nextCut))
+                guard b > a + 1e-9 else { continue }
+                let before = lowered
+                lowered = lower(lowered, from: a, to: b, toScale: need)
+                if lowered != before {
+                    candidateAppearances.append(
+                        CandidateAppearance(t0: app.t0, begin: a, end: b, need: need,
+                                            subject: subject))
+                }
+            }
+            pieces = lowered
+        }
+
         pieces = calm(pieces)
+
+        // Confirm which appearances actually lowered the final calmed scale,
+        // and update framing bounds (`held` / `appearanceLeans`) so the camera
+        // actually centers/pans to keep both the working area and the appeared
+        // window on screen.
+        for cand in candidateAppearances {
+            let loweredAny = pieces.contains { p in
+                let lo = Swift.max(p.begin, cand.begin), hi = Swift.min(p.end, cand.end)
+                guard hi > lo + 1e-9, p.scale <= cand.need + 1e-9 else { return false }
+                return baselineCalm.contains { baseP in
+                    let blo = Swift.max(baseP.begin, lo), bhi = Swift.min(baseP.end, hi)
+                    return bhi > blo + 1e-9 && p.scale < baseP.scale - 1e-9
+                }
+            }
+            guard loweredAny else { continue }
+            if contained {
+                held = held.flatMap { w -> [WindowSpan] in
+                    var parts: [WindowSpan] = []
+                    if w.begin < cand.begin - 1e-9 {
+                        parts.append(WindowSpan(begin: w.begin,
+                                                end: Swift.min(w.end, cand.begin),
+                                                rect: w.rect, id: w.id))
+                    }
+                    if w.end > cand.end + 1e-9 {
+                        parts.append(WindowSpan(begin: Swift.max(w.begin, cand.end),
+                                                end: w.end, rect: w.rect, id: w.id))
+                    }
+                    return parts
+                }
+                held.append(WindowSpan(begin: cand.begin, end: cand.end,
+                                       rect: cand.subject, id: 0))
+                out.windowOnly.append(TimeSpan(begin: cand.begin, end: cand.end))
+            } else {
+                out.appearanceLeans.append(WindowSpan(begin: cand.begin, end: cand.end,
+                                                      rect: cand.subject, id: 0))
+            }
+            for blk in group where cand.end > blk.begin + 1e-9 && cand.begin < blk.end - 1e-9 {
+                let ts = Swift.max(cand.t0, blk.begin)
+                var list = out.actedAppearances[blk.id] ?? []
+                if !list.contains(where: { abs($0 - ts) < 1e-6 }) {
+                    list.append(ts)
+                    out.actedAppearances[blk.id] = list
+                }
+            }
+        }
 
         // A "show both" trip only holds the frame on both while they still fit.
         for trip in both {
