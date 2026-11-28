@@ -40,6 +40,20 @@ enum AppSettings {
         defaults.object(forKey: "recordKeyPresses") != nil
     }
 
+    /// Keep clicked control and text-cursor geometry (AX role + rect only,
+    /// never text/titles/values) in display recordings. Off by default.
+    static var recordElements: Bool {
+        get { defaults.object(forKey: "recordElements") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordElements") }
+    }
+
+    /// Set once the app has prompted for Accessibility (AXIsProcessTrusted
+    /// cannot distinguish "never asked" from "denied").
+    static var accessibilityRequested: Bool {
+        get { defaults.object(forKey: "accessibilityRequested") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "accessibilityRequested") }
+    }
+
     /// Set once the app has asked for Screen Recording (preflight can't distinguish
     /// "never asked" from "denied").
     static var screenRecordingRequested: Bool {

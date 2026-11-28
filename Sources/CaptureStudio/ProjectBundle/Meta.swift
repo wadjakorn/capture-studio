@@ -14,9 +14,13 @@ struct ProjectMeta: Codable, Equatable {
     /// `KeyCapture`). nil in bundles from before this was recorded, and for
     /// camera-main recordings.
     var keyCapture: String? = nil
+    /// Whether Accessibility element geometry was kept ("off" | "noPermission"
+    /// | "on", see `ElementCapture`). nil in legacy and camera-main bundles.
+    var elementCapture: String? = nil
 
     init(schemaVersion: Int = 1, app: AppInfo, display: DisplayInfo, tracks: [TrackInfo],
-         recordedAt: Date, mainSource: String? = nil, keyCapture: String? = nil) {
+         recordedAt: Date, mainSource: String? = nil, keyCapture: String? = nil,
+         elementCapture: String? = nil) {
         self.schemaVersion = schemaVersion
         self.app = app
         self.display = display
@@ -24,10 +28,11 @@ struct ProjectMeta: Codable, Equatable {
         self.recordedAt = recordedAt
         self.mainSource = mainSource
         self.keyCapture = keyCapture
+        self.elementCapture = elementCapture
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, app, display, tracks, recordedAt, mainSource, keyCapture
+        case schemaVersion, app, display, tracks, recordedAt, mainSource, keyCapture, elementCapture
     }
 
     init(from decoder: Decoder) throws {
@@ -39,6 +44,7 @@ struct ProjectMeta: Codable, Equatable {
         recordedAt = try c.decode(Date.self, forKey: .recordedAt)
         mainSource = try c.decodeIfPresent(String.self, forKey: .mainSource)
         keyCapture = try? c.decodeIfPresent(String.self, forKey: .keyCapture)
+        elementCapture = try? c.decodeIfPresent(String.self, forKey: .elementCapture)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -50,6 +56,7 @@ struct ProjectMeta: Codable, Equatable {
         try c.encode(recordedAt, forKey: .recordedAt)
         try c.encodeIfPresent(mainSource, forKey: .mainSource)
         try c.encodeIfPresent(keyCapture, forKey: .keyCapture)
+        try c.encodeIfPresent(elementCapture, forKey: .elementCapture)
     }
 
     /// The track that drives the canvas: explicit `.main` role, else first screen.

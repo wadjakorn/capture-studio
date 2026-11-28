@@ -490,6 +490,28 @@ enum ZoomAutoScaler {
             pieces = lowered
         }
 
+        // --- Make room for clicked controls (opt-in Accessibility, zoom-out only) ---
+        if auto.fitReveals && show != .window && !config.clickedControls.isEmpty {
+            let subjects: [(begin: Double, end: Double, rect: CGRect?)] =
+                both.map { ($0.span.begin, $0.span.end, Optional($0.span.rect)) }
+                + held.map { ($0.begin, $0.end, Optional($0.rect)) }
+            let cuts = config.discontinuities.sorted()
+            var lowered = pieces
+            for ctrl in config.clickedControls.sorted(by: { $0.t < $1.t })
+            where ctrl.t >= g0 - 1e-9 && ctrl.t < g1 - 1e-9 {
+                guard let box = clip(ctrl.rect) else { continue }
+                let around = subjects.first { $0.begin <= ctrl.t && ctrl.t < $0.end }
+                    .flatMap { $0.rect }
+                let subject = around.map { $0.union(box) } ?? box
+                guard fits(subject), let need = fit(subject) else { continue }
+                let a = Swift.max(ctrl.t, g0)
+                let nextCut = cuts.first { $0 > a + 1e-9 } ?? g1
+                let b = Swift.min(ctrl.t + revealHold, Swift.min(g1, nextCut))
+                lowered = lower(lowered, from: a, to: b, toScale: need)
+            }
+            pieces = lowered
+        }
+
         // --- Make room for newly appeared windows (only ever by zooming out) -------
         struct CandidateAppearance {
             var t0: Double

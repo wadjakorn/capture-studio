@@ -12,6 +12,8 @@ struct ZoomPhase: Equatable {
         case pointer
         /// Staying on the window while the pointer is somewhere else.
         case holdWindow
+        /// Following the text cursor while typing in a large field.
+        case caret
         /// A fixed spot placed by hand.
         case spot
     }
@@ -99,10 +101,59 @@ enum ZoomBlockSummary {
             // Not framed by content: the pointer, at the block's own level.
             phases = [ZoomPhase(begin: span.begin, end: span.end, kind: .pointer, scale: level)]
         }
+        // Mark stretches where the camera follows the text caret (same decision
+        // helper `AutoZoomTrack.appendRun` uses).
+        let view = cfg.viewSize ?? sourceSize
+        if !cfg.caretTracks.isEmpty {
+            var withCaret: [ZoomPhase] = []
+            for p in phases {
+                guard p.kind != .holdWindow && p.kind != .spot else {
+                    withCaret.append(p)
+                    continue
+                }
+                let active = ElementHints.activeCaretSpans(
+                    tracks: cfg.caretTracks, viewSize: view, scale: p.scale,
+                    cursorSamples: cursor, clickTimes: cfg.clickTimes,
+                    sourceSize: sourceSize, blockBegin: p.begin, blockEnd: p.end,
+                    breaks: cfg.discontinuities)
+                // Subtract `windowOnly` stretches (where caret never takes over).
+                let allowed: [(Double, Double)] = active.flatMap { sp -> [(Double, Double)] in
+                    var parts = [(sp.begin, sp.end)]
+                    for w in x.windowOnly {
+                        parts = parts.flatMap { a, b -> [(Double, Double)] in
+                            guard b > w.begin + 1e-9 && a < w.end - 1e-9 else { return [(a, b)] }
+                            var r: [(Double, Double)] = []
+                            if a < w.begin - 1e-9 { r.append((a, w.begin)) }
+                            if b > w.end + 1e-9 { r.append((w.end, b)) }
+                            return r
+                        }
+                    }
+                    return parts
+                }.sorted { $0.0 < $1.0 }
+                guard !allowed.isEmpty else {
+                    withCaret.append(p)
+                    continue
+                }
+                var cur = p.begin
+                for (a, b) in allowed {
+                    if a > cur + 1e-9 {
+                        withCaret.append(ZoomPhase(begin: cur, end: a, kind: p.kind, scale: p.scale))
+                    }
+                    if b > a + 1e-9 {
+                        withCaret.append(ZoomPhase(begin: a, end: b, kind: .caret, scale: p.scale))
+                    }
+                    cur = max(cur, b)
+                }
+                if p.end > cur + 1e-9 {
+                    withCaret.append(ZoomPhase(begin: cur, end: p.end, kind: p.kind, scale: p.scale))
+                }
+            }
+            let readableCaret = withCaret.filter { $0.end - $0.begin >= shortest || $0.kind == .caret }
+            if !readableCaret.isEmpty { phases = readableCaret }
+        }
         // What the picture can lean toward: clicks whose opened content fits
         // the view at the zoom of that moment, outside stretches fixed by a
         // window alone.
-        let view = cfg.viewSize ?? sourceSize
         let leans = cfg.reveals.filter { r in
             guard r.t >= span.begin - cfg.revealLag, r.t < span.end,
                   !x.windowOnly.contains(where: { $0.begin <= r.t && r.t < $0.end }) else {

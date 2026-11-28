@@ -16,6 +16,9 @@ struct ProjectBundle {
     var eventsURL: URL { url.appendingPathComponent("events.jsonl") }
     /// Optional: which window the pointer was over, when (see `WindowLine`).
     var windowsURL: URL { url.appendingPathComponent("windows.jsonl") }
+    /// Optional: clicked controls, focused text fields, and text cursor rects
+    /// (see `ElementLine`, opt-in Accessibility).
+    var elementsURL: URL { url.appendingPathComponent("elements.jsonl") }
     var editURL: URL { url.appendingPathComponent("edit.json") }
     /// Dashboard preview frame. Derived cache, regenerated on demand; its name
     /// must not start with `background.` (see `deleteBackgroundImages`).

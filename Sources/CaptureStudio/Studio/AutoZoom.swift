@@ -60,6 +60,15 @@ struct AutoZoomConfig {
     /// New windows / floating panels that appeared during the recording (on the
     /// track's timeline), used when `ZoomAutoScale.fitAppearances` is enabled.
     var appearances: [Appearance] = []
+    /// Clicked UI controls from opt-in Accessibility (`elements.jsonl`), on the
+    /// track's timeline. Takes priority over frame-diff `reveals` when leaning.
+    var clickedControls: [ClickedControl] = []
+    /// Contiguous text-caret tracks from opt-in Accessibility (`elements.jsonl`),
+    /// on the track's timeline. Substitutes for the mouse pointer in large fields.
+    var caretTracks: [CaretTrack] = []
+    /// Click timestamps on the track's timeline, used to hand camera control back
+    /// from a paused text caret to the pointer when the user clicks.
+    var clickTimes: [Double] = []
     /// Filled in by `ZoomAutoScaler` (not for callers): block boundaries where
     /// an auto block changes scale — eased over a ramp instead of the short
     /// blend between two user blocks.
@@ -97,6 +106,9 @@ struct AutoZoomConfig {
             n.t1 = max(t0, span.end)
             return n
         }
+        c.clickedControls = ElementHints.collapsed(clickedControls, cuts: cuts)
+        c.caretTracks = ElementHints.collapsed(caretTracks, cuts: cuts)
+        c.clickTimes = clickTimes.compactMap { TimelineCut.point($0, cuts: cuts) }
         c.discontinuities = AutoZoomTrack.collapsedCutTimes(cuts)
         return c
     }
@@ -228,9 +240,17 @@ enum AutoZoomTrack {
                                  tuning: ZoomShotPlanner.followTuning(
                                     b.sensitivity ?? config.defaultSensitivity))
         }
-        func cursor(_ g: BlockGeometry) -> (Double) -> CGPoint {
+        func cursor(_ g: BlockGeometry, caretSpans: [ActiveCaretSpan] = []) -> (Double) -> CGPoint {
             { t in
-                let p = cursorPoint(at: t, in: cursorSamples, breaks: breaks) ?? contentCentre
+                var p: CGPoint
+                if !caretSpans.isEmpty,
+                   !config.windowOnly.contains(where: { $0.begin <= t && t < $0.end }),
+                   let span = caretSpans.first(where: { $0.begin <= t && t < $0.end }),
+                   let cp = ElementHints.caretPoint(at: t, in: span) {
+                    p = cp
+                } else {
+                    p = cursorPoint(at: t, in: cursorSamples, breaks: breaks) ?? contentCentre
+                }
                 var bounds = g.cursorBounds
                 // "Stay on the window": the pointer counts as still inside it.
                 if !config.pointerHolds.isEmpty,
@@ -242,13 +262,16 @@ enum AutoZoomTrack {
                                y: min(max(p.y, bounds.minY), bounds.maxY))
             }
         }
-        // Reveals in this run, by click time.
+        // Reveals and clicked controls in this run, by click time.
         let reveals = config.reveals
             .filter { $0.t >= runStart - config.revealLag && $0.t <= runEnd }
             .sorted { $0.t < $1.t }
-        // The revealed content a shot settling at `t` should lean toward: the
-        // reveals of the clicks around it that fit the view, united for as long
-        // as the union still fits.
+        let controls = config.clickedControls
+            .filter { $0.t >= runStart - config.revealLag && $0.t <= runEnd }
+            .sorted { $0.t < $1.t }
+        // The revealed content a shot settling at `t` should lean toward:
+        // clicked AX controls take priority over frame-diff reveals (`element > change`),
+        // united for as long as the union still fits.
         func leanTarget(at t: Double, geo: BlockGeometry) -> CGRect? {
             // "The window" means the window: nothing else pulls the frame.
             if config.windowOnly.contains(where: { $0.begin <= t && t < $0.end }) { return nil }
@@ -262,6 +285,20 @@ enum AutoZoomTrack {
                     else { continue }
                     union = next
                 }
+            }
+            // Clicked controls claim viewport budget first (`element > change`),
+            // then frame-diff reveals (menus, popovers) still union in whenever
+            // the combined rect fits the view.
+            for c in controls where c.t >= t - config.revealLag && c.t <= t + config.revealLead {
+                if breaks.contains(where: { ($0 > t && $0 <= c.t) || ($0 > c.t && $0 <= t) }) {
+                    continue
+                }
+                let rect = c.rect.intersection(geo.cursorBounds)
+                guard !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+                let next = union.map { $0.union(rect) } ?? rect
+                guard next.width <= geo.half.width * 2, next.height <= geo.half.height * 2
+                else { continue }
+                union = next
             }
             for r in reveals where r.t >= t - config.revealLag && r.t <= t + config.revealLead {
                 // No pairing across a picture cut.
@@ -367,13 +404,18 @@ enum AutoZoomTrack {
                 }
                 lastAim = nil
             } else {
-                let cur = cursor(geo)
+                let caretSpans = config.caretTracks.isEmpty ? [] : ElementHints.activeCaretSpans(
+                    tracks: config.caretTracks, viewSize: view, scale: geo.hold,
+                    cursorSamples: cursorSamples, clickTimes: config.clickTimes,
+                    sourceSize: sourceSize, blockBegin: block.begin, blockEnd: block.end,
+                    breaks: breaks)
+                let cur = cursor(geo, caretSpans: caretSpans)
                 let bound = windowBound(geo)
                 let shots = ZoomShotPlanner.shots(
                     cursor: cur, begin: block.begin, end: block.end,
                     start: prevMode == .follow && !cutAtBegin ? lastAim : nil, half: geo.half,
                     tuning: geo.tuning, reach: geo.reach, breaks: breaks, step: config.step,
-                    lean: (reveals.isEmpty && config.appearanceLeans.isEmpty)
+                    lean: (reveals.isEmpty && controls.isEmpty && config.appearanceLeans.isEmpty)
                         ? nil : { leanTarget(at: $0, geo: geo) },
                     bound: bound)
                 if let firstShot = shots.first {
@@ -696,7 +738,7 @@ enum AutoZoomTrack {
     /// Never interpolates across a picture cut: when a break lies between the two
     /// bracketing samples, the earlier one is returned before it and the later
     /// one from it on (the footage either side was never adjacent).
-    private static func cursorPoint(at t: Double, in samples: [CursorSample],
+    static func cursorPoint(at t: Double, in samples: [CursorSample],
                                     breaks: [Double]) -> CGPoint? {
         guard let first = samples.first, let last = samples.last else { return nil }
         if t <= first.t { return first.p }

@@ -108,7 +108,8 @@ enum AutoZoomSuggester {
                         span: ClosedRange<Double>, sourceSize: CGSize,
                         cuts: [Range<Double>], config: AutoZoomSuggestConfig,
                         reveals: [Reveal] = [], wideMoments: [Double] = [],
-                        windows: [WindowSpan] = []) -> [ZoomBlock] {
+                        windows: [WindowSpan] = [],
+                        caretTracks: [CaretTrack] = []) -> [ZoomBlock] {
         guard span.upperBound > span.lowerBound, sourceSize.width > 0, sourceSize.height > 0
         else { return [] }
         let lo = TimelineCut.map(span.lowerBound, cuts: cuts)
@@ -148,16 +149,54 @@ enum AutoZoomSuggester {
         for d in activity.drags {
             if let s = collapse(d) { items.append(Item(begin: s.begin, end: s.end, kind: .drag)) }
         }
+        let collapsedCarets = ElementHints.collapsed(caretTracks, cuts: cuts)
         for typed in activity.typing {
             guard let s = collapse(typed) else { continue }
             var item = Item(begin: s.begin, end: s.end, kind: .typing)
             if s.length >= config.typingMin {
-                item.hold = typingFocus(typed, activity: activity, cursorSamples: cursorSamples,
-                                        sourceSize: sourceSize, window: config.typingClickWindow)
-                if let h = item.hold {
-                    let p = CGPoint(x: h.x * sourceSize.width, y: h.y * sourceSize.height)
+                // Match against cut-collapsed caret tracks, preferring the track
+                // with the largest visible overlap with this typing stretch.
+                let matchedCaret: CaretTrack? = {
+                    var best: (track: CaretTrack, overlap: Double)?
+                    for tr in collapsedCarets
+                    where tr.span.end >= s.begin - 0.5 && tr.span.begin <= s.end + 0.5 {
+                        let ov = min(tr.span.end, s.end) - max(tr.span.begin, s.begin)
+                        if best == nil || ov > best!.overlap + 1e-9 {
+                            best = (tr, ov)
+                        }
+                    }
+                    return best?.track
+                }()
+                let view = config.viewSize ?? sourceSize
+                let estScale: Double = {
+                    if let f = config.fixedScale { return f }
+                    if let a = config.auto {
+                        let w = WindowHints.window(at: typed.begin, in: windows)
+                        return ZoomAutoScaler.fitScale(subject: w, view: view,
+                                                       min: a.min, max: a.max)
+                            ?? (a.min + a.max) / 2
+                    }
+                    return config.defaultScale ?? 2.0
+                }()
+                if let matchedCaret,
+                   ElementHints.shouldFollowCaret(matchedCaret, viewSize: view, scale: estScale) {
+                    item.hold = nil
+                } else if let field = matchedCaret?.field {
+                    let h = CGPoint(x: min(max(field.midX / sourceSize.width, 0), 1),
+                                    y: min(max(field.midY / sourceSize.height, 0), 1))
+                    item.hold = h
+                    let p = CGPoint(x: field.midX, y: field.midY)
                     if let w = WindowHints.window(at: typed.begin, in: windows), w.contains(p) {
                         item.holdWindow = w
+                    }
+                } else {
+                    item.hold = typingFocus(typed, activity: activity, cursorSamples: cursorSamples,
+                                            sourceSize: sourceSize, window: config.typingClickWindow)
+                    if let h = item.hold {
+                        let p = CGPoint(x: h.x * sourceSize.width, y: h.y * sourceSize.height)
+                        if let w = WindowHints.window(at: typed.begin, in: windows), w.contains(p) {
+                            item.holdWindow = w
+                        }
                     }
                 }
             }

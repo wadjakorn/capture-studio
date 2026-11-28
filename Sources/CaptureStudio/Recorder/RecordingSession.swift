@@ -172,8 +172,11 @@ final class RecordingSession: ObservableObject {
     private var armedAreaSelection: AreaSelection = .unavailable
     private let eventTracker = EventTracker()
     private let windowTracker = WindowTracker()
+    private let elementTracker = ElementTracker()
     /// What this recording does about key presses (written to meta.json).
     private var keyCapture: KeyCapture?
+    /// What this recording does about Accessibility elements (written to meta.json).
+    private var elementCapture: ElementCapture?
     private var displayInfo: DisplayInfo?
     /// Region being recorded (display-local points), stashed at arm time so the
     /// countdown overlay can center on it. nil = full display.
@@ -997,9 +1000,15 @@ final class RecordingSession: ObservableObject {
                                        permission: InputMonitoring.status(), cameraMain: false)
             keyCapture = keys
             eventTracker.start(recordKeys: keys == .on)
+            let elems = ElementCapture.mode(wanted: AppSettings.recordElements,
+                                            permission: AccessibilityPermission.status(),
+                                            cameraMain: false)
+            elementCapture = elems
             if let d = displayInfo {
-                windowTracker.start(captured: CGRect(x: d.originX, y: d.originY,
-                                                     width: d.pointWidth, height: d.pointHeight))
+                let captured = CGRect(x: d.originX, y: d.originY,
+                                      width: d.pointWidth, height: d.pointHeight)
+                windowTracker.start(captured: captured)
+                if elems == .on { elementTracker.start(captured: captured) }
             }
         }
         _ = bundle
@@ -1321,6 +1330,7 @@ final class RecordingSession: ObservableObject {
         pairingPrompt = nil
         eventTracker.cancel()
         windowTracker.cancel()
+        elementTracker.cancel()
         // Detach everything before the first await: a concurrent teardown (cancel
         // racing a failure path) then finds nothing left, so nothing is discarded
         // or deleted twice. The bundle is deleted via `pendingBundleURL` because
@@ -1378,6 +1388,7 @@ final class RecordingSession: ObservableObject {
             // its (key) monitors into the next recording.
             eventTracker.cancel()
             windowTracker.cancel()
+            elementTracker.cancel()
             fail("Internal error: no active recording.")
             return
         }
@@ -1428,6 +1439,10 @@ final class RecordingSession: ObservableObject {
                 to: bundle.windowsURL,
                 screenAnchorHostTime: screenTrack.sessionStartHostTime
             )
+            try? elementTracker.stopAndWrite(
+                to: bundle.elementsURL,
+                screenAnchorHostTime: screenTrack.sessionStartHostTime
+            )
 
             let meta = ProjectMeta(
                 app: .current(),
@@ -1435,13 +1450,15 @@ final class RecordingSession: ObservableObject {
                 tracks: tracks,
                 recordedAt: Date(),
                 mainSource: "display",
-                keyCapture: keyCapture?.rawValue
+                keyCapture: keyCapture?.rawValue,
+                elementCapture: elementCapture?.rawValue
             )
             try completeSave(bundle: bundle, meta: meta, streamError: streamError)
         } catch {
             Log.recorder.error("stop failed: \(error.localizedDescription, privacy: .public)")
             eventTracker.cancel()
             windowTracker.cancel()
+            elementTracker.cancel()
             fail(error.localizedDescription)
         }
 

@@ -18,6 +18,8 @@ struct RecorderMenuView: View {
     @State private var keyPressesEnabled = AppSettings.recordKeyPresses
     @State private var keyPermission = InputMonitoring.status()
     @State private var keyChoiceMade = AppSettings.recordKeyPressesChosen
+    @State private var elementsEnabled = AppSettings.recordElements
+    @State private var elementPermission = AccessibilityPermission.status()
     @State private var captureAreaEnabled = AppSettings.captureAreaEnabled
     @State private var showPhoneHelp = false
     @ObservedObject private var permissions = PermissionCenter.shared
@@ -113,6 +115,7 @@ struct RecorderMenuView: View {
         .task {
             permissions.refresh()
             keyPermission = InputMonitoring.status()
+            elementPermission = AccessibilityPermission.status()
             // Lazy policy: only browse automatically once the user has paired before.
             if PhonePairingStore.shared.hasAnyPairing { PhoneBrowser.shared.start() }
             await refreshDevices()
@@ -155,14 +158,23 @@ struct RecorderMenuView: View {
             if on && InputMonitoring.status() != .granted { InputMonitoring.request() }
             keyPermission = InputMonitoring.status()
         }
+        .onChange(of: elementsEnabled) { _, on in
+            AppSettings.recordElements = on
+            if on && AccessibilityPermission.status() != .granted {
+                AccessibilityPermission.request()
+            }
+            elementPermission = AccessibilityPermission.status()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             keyPermission = InputMonitoring.status()
+            elementPermission = AccessibilityPermission.status()
         }
         .onChange(of: captureAreaEnabled) { _, on in AppSettings.captureAreaEnabled = on }
         .onReceive(tick) { _ in
             // Picks up a grant — or a revocation — made in System Settings
             // while the popup is open.
             if keyPressesEnabled { keyPermission = InputMonitoring.status() }
+            if elementsEnabled { elementPermission = AccessibilityPermission.status() }
             if case .recording(let startedAt) = session.state {
                 elapsed = Date().timeIntervalSince(startedAt)
             }
@@ -471,6 +483,32 @@ struct RecorderMenuView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
                             Button("Allow…") { allowKeyPresses() }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "cursorarrow.click.2")
+                            .frame(width: 16)
+                            .foregroundStyle(.secondary)
+                        Text("Record clicked controls & text cursor")
+                        Spacer()
+                        Toggle("Record clicked controls & text cursor", isOn: $elementsEnabled)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+                    Text("Saves only the type and position of clicked controls and the text cursor — never any text or window titles — so zoom can follow what you click and where you type.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if elementsEnabled && elementPermission != .granted {
+                        HStack(spacing: 6) {
+                            Text("Needs Accessibility — recording works without it, but control and text-cursor positions are not saved.")
+                                .font(.caption2).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Allow…") { allowElements() }
                                 .controlSize(.small)
                         }
                     }
@@ -961,6 +999,16 @@ struct RecorderMenuView: View {
             InputMonitoring.request()
         }
         keyPermission = InputMonitoring.status()
+    }
+
+    private func allowElements() {
+        let action = AccessibilityPermission.allowAction(for: AccessibilityPermission.status())
+        if action.openSettings {
+            AccessibilityPermission.openSettings()
+        } else if action.request {
+            AccessibilityPermission.request()
+        }
+        elementPermission = AccessibilityPermission.status()
     }
 
     private func refreshDevices() async {

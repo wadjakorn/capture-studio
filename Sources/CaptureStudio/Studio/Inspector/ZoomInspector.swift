@@ -64,12 +64,17 @@ struct ZoomInspector: View {
     }
 
     /// What Auto zoom has to work from in this clip.
-    static func sources(_ keys: KeyData, or: Bool = false) -> String {
-        keys == .recorded ? (or ? "clicks or typing" : "clicks and typing") : "clicks"
+    static func sources(_ keys: KeyData, hasCaretTyping: Bool = false, or: Bool = false) -> String {
+        (keys == .recorded || hasCaretTyping)
+            ? (or ? "clicks or typing" : "clicks and typing") : "clicks"
     }
 
     /// Why this clip has no typing to zoom on, and the way out — nil when it has.
-    static func keyNote(_ keys: KeyData) -> String? {
+    static func keyNote(_ keys: KeyData, hasCaretTyping: Bool = false) -> String? {
+        // Keep the `.noPermission` Input Monitoring warning visible even if
+        // Accessibility caret typing exists, since the user explicitly asked to
+        // record key presses.
+        if hasCaretTyping && keys != .noPermission { return nil }
         switch keys {
         case .recorded:
             return nil
@@ -85,7 +90,7 @@ struct ZoomInspector: View {
     private var emptyPrompt: String {
         if !model.hasCursorData { return "Zoom needs pointer data from a screen recording." }
         if model.zoomBlocks.isEmpty {
-            return "Press Auto zoom to make zoom blocks from your \(Self.sources(model.keyData)), or add one at the playhead."
+            return "Press Auto zoom to make zoom blocks from your \(Self.sources(model.keyData, hasCaretTyping: model.hasElementTyping)), or add one at the playhead."
         }
         return "Select a zoom block on the timeline to adjust it."
     }
@@ -103,7 +108,7 @@ struct ZoomInspector: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canAutoZoom || model.autoZoomAnalysisProgress != nil)
                 .help(model.canAutoZoom
-                      ? "Make zoom blocks from the \(Self.sources(model.keyData)) in this recording"
+                      ? "Make zoom blocks from the \(Self.sources(model.keyData, hasCaretTyping: model.hasElementTyping)) in this recording"
                       : "Zoom needs pointer data from a screen recording")
                 .confirmationDialog("Replace \(model.zoomBlocks.count) zoom blocks?",
                                     isPresented: $confirmReplaceAll, titleVisibility: .visible) {
@@ -137,10 +142,13 @@ struct ZoomInspector: View {
                 note("The zoom blocks changed while the video was analysed, so nothing was replaced. Press Auto zoom again.")
             }
             if autoZoomFoundNothing {
-                note("Nothing to zoom on here — no \(Self.sources(model.keyData, or: true)) in range, or the range is too short.")
+                note("Nothing to zoom on here — no \(Self.sources(model.keyData, hasCaretTyping: model.hasElementTyping, or: true)) in range, or the range is too short.")
             }
             // Only where Auto zoom applies (a screen recording with pointer data).
-            if model.hasCursorData, let why = Self.keyNote(model.keyData) { note(why) }
+            if model.hasCursorData,
+               let why = Self.keyNote(model.keyData, hasCaretTyping: model.hasElementTyping) {
+                note(why)
+            }
             if model.holdsKeyCodes {
                 note("This project file holds which keys were pressed while recording (it was made with an earlier version). Anyone you send the project to gets them; exported videos do not contain them.")
             }
@@ -173,6 +181,7 @@ struct ZoomInspector: View {
         case .both: what = "Window and pointer"
         case .pointer: what = "With the pointer"
         case .holdWindow: what = "On the window (pointer elsewhere)"
+        case .caret: what = "Following the text cursor"
         case .spot: what = "Fixed spot"
         }
         return "\(clock(p.begin)) – \(clock(p.end))   \(what) · \(formatScale(p.scale))"

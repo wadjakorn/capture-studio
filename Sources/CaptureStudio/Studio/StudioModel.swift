@@ -272,6 +272,9 @@ final class StudioModel: ObservableObject {
         c.windows = zoomWindows
         c.sceneWindows = sceneWindows
         c.appearances = zoomAppearances
+        c.clickedControls = zoomClickedControls
+        c.caretTracks = zoomCaretTracks
+        c.clickTimes = clickSamples.map(\.t)
         return c
     }
     var selectedBlock: CameraBlock? {
@@ -838,6 +841,10 @@ final class StudioModel: ObservableObject {
             sceneWindows = []
             sceneWindowEvents = []
             zoomAppearances = []
+            zoomClickedControls = []
+            zoomCaretTracks = []
+            elementData = ElementData.of(meta: meta?.elementCapture, hasElementEvents: false)
+            hasElementTyping = false
             keyData = KeyData.of(meta: meta?.keyCapture, hasKeyEvents: false)
             holdsKeyCodes = false
             return
@@ -878,6 +885,27 @@ final class StudioModel: ObservableObject {
             sceneWindowEvents = []
             sceneWindows = []
             zoomAppearances = []
+        }
+        // Optional opt-in Accessibility element geometry (`elements.jsonl`).
+        if let rawElements = try? Data(contentsOf: bundle.elementsURL) {
+            let lines = ElementsCodec.decodeLines(rawElements)
+            elementData = ElementData.of(meta: meta?.elementCapture,
+                                         hasElementEvents: !lines.isEmpty)
+            zoomClickedControls = ElementHints.clickedControls(
+                lines: lines, display: display, sourceSize: sourceSize, duration: dur)
+            zoomCaretTracks = ElementHints.caretTracks(
+                lines: lines, display: display, sourceSize: sourceSize, duration: dur)
+            // When key presses were not recorded, caret movement still tells
+            // Auto zoom where the user typed.
+            if zoomActivity.typing.isEmpty && !zoomCaretTracks.isEmpty {
+                zoomActivity.typing = ElementHints.typingSpansFromElements(zoomCaretTracks)
+            }
+            hasElementTyping = !zoomCaretTracks.isEmpty
+        } else {
+            elementData = ElementData.of(meta: meta?.elementCapture, hasElementEvents: false)
+            zoomClickedControls = []
+            zoomCaretTracks = []
+            hasElementTyping = false
         }
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
@@ -1351,6 +1379,17 @@ final class StudioModel: ObservableObject {
     /// Newly appeared windows / floating panels (layers 0…8) in master time,
     /// remapped inside `withCollapsedTimeline`.
     private var zoomAppearances: [Appearance] = []
+    /// Clicked UI controls from opt-in Accessibility (`elements.jsonl`), in
+    /// master time (remapped inside `withCollapsedTimeline`).
+    private var zoomClickedControls: [ClickedControl] = []
+    /// Contiguous text-caret tracks from opt-in Accessibility (`elements.jsonl`),
+    /// in master time (remapped inside `withCollapsedTimeline`).
+    private var zoomCaretTracks: [CaretTrack] = []
+    /// Accessibility element capture state of this clip.
+    @Published private(set) var elementData: ElementData = .none
+    /// True when this clip has Accessibility element/caret data so typing can
+    /// be followed even if key presses were not recorded.
+    @Published private(set) var hasElementTyping = false
     /// When the whole screen redrew, in master time.
     private var zoomWideMoments: [Double] = []
     /// The main video has been analysed (this session or from the bundle cache).
@@ -1470,7 +1509,7 @@ final class StudioModel: ObservableObject {
             activity: zoomActivity, cursorSamples: cursorSamples, span: span,
             sourceSize: sourceSize, cuts: TimelineSegments.cutRanges(segments),
             config: suggest, reveals: zoomReveals, wideMoments: zoomWideMoments,
-            windows: zoomWindows)
+            windows: zoomWindows, caretTracks: zoomCaretTracks)
         guard let result = AutoZoomSuggester.resolve(existing: zoomBlocks, generated: generated,
                                                      scope: scope) else { return false }
         // Leave a block selected, so its settings are right there to adjust:
@@ -1828,6 +1867,8 @@ final class StudioModel: ObservableObject {
                                canvas: previewCanvasSize, windows: zoomWindows.count,
                                sceneWindows: sceneWindows.count, reveals: zoomReveals.count,
                                appearances: zoomAppearances.count,
+                               clickedControls: zoomClickedControls.count,
+                               caretTracks: zoomCaretTracks.count,
                                defaults: autoZoomConfig.defaultScale,
                                defaultOverflow: autoZoomConfig.defaultOverflow,
                                defaultSensitivity: autoZoomConfig.defaultSensitivity,
@@ -1850,6 +1891,8 @@ final class StudioModel: ObservableObject {
         var sceneWindows: Int
         var reveals: Int
         var appearances: Int
+        var clickedControls: Int
+        var caretTracks: Int
         var defaults: Double
         var defaultOverflow: Bool
         var defaultSensitivity: Double
@@ -3688,12 +3731,16 @@ final class StudioModel: ObservableObject {
         let snapWindows = zoomWindows
         let snapSceneWindows = sceneWindows
         let snapAppearances = zoomAppearances
+        let snapClickedControls = zoomClickedControls
+        let snapCaretTracks = zoomCaretTracks
         let snapCutTimes = collapsedCutTimes
         defer {
             zoomReveals = snapReveals
             zoomWindows = snapWindows
             sceneWindows = snapSceneWindows
             zoomAppearances = snapAppearances
+            zoomClickedControls = snapClickedControls
+            zoomCaretTracks = snapCaretTracks
             collapsedCutTimes = snapCutTimes
             composition = snapComposition
             duration = snapDuration
@@ -3726,11 +3773,15 @@ final class StudioModel: ObservableObject {
         collapsedHints.sceneWindows = snapSceneWindows
         collapsedHints.reveals = snapReveals
         collapsedHints.appearances = snapAppearances
+        collapsedHints.clickedControls = snapClickedControls
+        collapsedHints.caretTracks = snapCaretTracks
         collapsedHints = collapsedHints.collapsed(cuts: cuts)
         zoomReveals = collapsedHints.reveals
         zoomWindows = collapsedHints.windows
         sceneWindows = collapsedHints.sceneWindows
         zoomAppearances = collapsedHints.appearances
+        zoomClickedControls = collapsedHints.clickedControls
+        zoomCaretTracks = collapsedHints.caretTracks
         return body()
     }
 
