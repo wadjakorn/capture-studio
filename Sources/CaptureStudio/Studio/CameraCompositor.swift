@@ -15,7 +15,10 @@ struct CanvasZoom: Equatable {
     var target: CGPoint = .zero
 
     static let identity = CanvasZoom()
-    var isIdentity: Bool { scale <= 1.0001 }
+    var isIdentity: Bool {
+        abs(scale - 1) <= 1e-4
+            && hypot(target.x - focus.x, target.y - focus.y) <= 1e-4
+    }
 
     func map(_ p: CGPoint) -> CGPoint {
         guard !isIdentity else { return p }
@@ -359,29 +362,11 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
             let screenSource = Self.oriented(screenBuf, layout.screenTransform)
             let now = request.compositionTime.seconds
 
-            // Resolve auto-zoom for this frame (identity when scale == 1).
-            let zoom = AutoZoomTrack.sample(at: now, track: instruction.overlay.autoZoom)
-            let focusCanvas = Self.sourceToCanvas(zoom.focus, layout: layout)
-            let canvasRect = CGRect(origin: .zero, size: layout.canvas)
-            // The zoom recenters the focus (cursor) onto the region centre so it
-            // sits in the middle of what the viewer watches — the framing window
-            // (else the whole canvas). The region is the SAME in both modes; only
-            // the clamp differs:
-            //  - contained (default): the pan is clamped so the video always covers
-            //    the region — no empty edge inside it.
-            //  - overflow: the pan is unclamped — the video may pan past the region
-            //    edge and the background shows INSIDE the region where it stops.
-            // Either way the main video is hard-clipped to the framing window and
-            // never draws outside it. The recenter is blended by `zoom.weight` so it
-            // ramps with the scale.
-            let region = layout.screenFrame ?? canvasRect
-            let content = layout.screenFit ?? canvasRect      // where the source sits pre-zoom
-            let targetCanvas = Self.recenterTarget(focus: focusCanvas, weight: zoom.weight,
-                                                   scale: zoom.scale, content: content,
-                                                   region: region, clamp: !zoom.overflow)
+            // Resolve auto-zoom for this frame through the one shared mapping helper.
+            let canvasZoom = Self.canvasZoom(at: now, track: instruction.overlay.autoZoom,
+                                             layout: layout)
             func zoomed(_ img: CIImage) -> CIImage {
-                Self.magnify(img, scale: zoom.scale, focusCanvas: focusCanvas,
-                             targetCanvas: targetCanvas, canvas: layout.canvas)
+                Self.magnify(img, zoom: canvasZoom, canvas: layout.canvas)
             }
             // Hard-clip every main-video layer (screen, click rings, cursor) to the
             // framing window in ALL modes — the window is a fixed peephole, never
@@ -466,9 +451,7 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
             // They mark screen content, so while the screen is zoomed they ride
             // the zoom with it and are clipped to the framing window like it.
             if let spec = layout.shapeTimeline {
-                let ride = !blankGap && frameLayout.showsMainVideo
-                    ? CanvasZoom(scale: zoom.scale, focus: focusCanvas, target: targetCanvas)
-                    : .identity
+                let ride = !blankGap && frameLayout.showsMainVideo ? canvasZoom : .identity
                 for block in ShapeTimeline.active(at: now, blocks: spec.blocks)
                 where block.id != layout.suppressedShapeBlockID {
                     output = Self.applyShape(block, to: output, canvas: layout.canvas,
@@ -724,14 +707,15 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
     static func canvasZoom(at now: Double, track: [ZoomKeyframe],
                            layout: CompositorLayout) -> CanvasZoom {
         let zoom = AutoZoomTrack.sample(at: now, track: track)
-        guard zoom.scale > 1.0001 else { return .identity }
+        if abs(zoom.scale - 1) <= 1e-4 && zoom.weight <= 1e-4 { return .identity }
         let focus = sourceToCanvas(zoom.focus, layout: layout)
         let canvasRect = CGRect(origin: .zero, size: layout.canvas)
         let target = recenterTarget(focus: focus, weight: zoom.weight, scale: zoom.scale,
                                     content: layout.screenFit ?? canvasRect,
                                     region: layout.screenFrame ?? canvasRect,
                                     clamp: !zoom.overflow)
-        return CanvasZoom(scale: zoom.scale, focus: focus, target: target)
+        let mapped = CanvasZoom(scale: zoom.scale, focus: focus, target: target)
+        return mapped.isIdentity ? .identity : mapped
     }
 
     /// Screen-source pixel point → canvas pixel point (top-left origin), using
@@ -739,6 +723,15 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
     private static func sourceToCanvas(_ p: CGPoint, layout: CompositorLayout) -> CGPoint {
         let pl = screenPlacement(layout)
         return CGPoint(x: pl.origin.x + p.x * pl.scale, y: pl.origin.y + p.y * pl.scale)
+    }
+
+    /// Whether a contained zoom at `scale` has room to pan on at least one axis
+    /// (the scaled content exceeds the framing region on X or Y). When false,
+    /// `recenterTarget` centres the picture regardless of focus, so a manual
+    /// target reticle has no effect.
+    static func canPanContained(scale: CGFloat, content: CGRect, region: CGRect) -> Bool {
+        content.width * scale > region.width + 1e-3
+            || content.height * scale > region.height + 1e-3
     }
 
     /// Where the focus point should land on the canvas after the zoom. The focus
@@ -788,7 +781,13 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
             let lower = rMax - scale * (cMax - f)
             let upper = rMin - scale * (cMin - f)
             let covers = cMin <= rMin + 1e-6 && cMax >= rMax - 1e-6
-            if covers && scale >= 1 { return min(max(eased, lower), upper) }
+            if covers {
+                // Continuous through 1× and through the band inversion
+                // (region / content): valid band clamps `eased`, inverted band
+                // centres the content, meeting at the single point where
+                // `lower == upper`.
+                return lower <= upper ? min(max(eased, lower), upper) : (lower + upper) / 2
+            }
             // Here the goal is the held framing itself (the clamped centre, or
             // the centred content), approached with the weight — clamping the
             // eased point instead would make the picture double back when the
@@ -801,23 +800,18 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
             y: axis(focus.y, centre.y, content.minY, content.maxY, region.minY, region.maxY))
     }
 
-    /// Magnify an already-placed canvas-space image by `scale`, mapping the
-    /// `focusCanvas` point onto `targetCanvas` (both top-left origin). The result
-    /// satisfies `out(p) = target + scale·(p − focus)`, so the focus lands on the
-    /// target at the given zoom. Passing `target == focus` gives an in-place zoom
-    /// (fixed point). Identity when `scale <= 1`. Used to apply auto-zoom to the
-    /// screen + cursor + click layers (camera/text are not passed through this,
-    /// so they stay fixed).
-    private static func magnify(_ image: CIImage, scale: CGFloat,
-                                focusCanvas: CGPoint, targetCanvas: CGPoint,
+    /// Apply `zoom` (`out(p) = target + scale·(p − focus)`) to an already-placed
+    /// canvas-space image (top-left origin). Identity skips the transform. Used
+    /// for screen + cursor + click layers (camera/text stay fixed).
+    private static func magnify(_ image: CIImage, zoom: CanvasZoom,
                                 canvas: CGSize) -> CIImage {
-        guard scale > 1.0001 else { return image }
-        let fx = focusCanvas.x
-        let fy = canvas.height - focusCanvas.y          // top-left → CI bottom-left
-        let tx = targetCanvas.x
-        let ty = canvas.height - targetCanvas.y
+        guard !zoom.isIdentity else { return image }
+        let fx = zoom.focus.x
+        let fy = canvas.height - zoom.focus.y          // top-left → CI bottom-left
+        let tx = zoom.target.x
+        let ty = canvas.height - zoom.target.y
         let t = CGAffineTransform(translationX: -fx, y: -fy)
-            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(scaleX: zoom.scale, y: zoom.scale))
             .concatenating(CGAffineTransform(translationX: tx, y: ty))
         return image.transformed(by: t)
     }

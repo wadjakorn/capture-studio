@@ -215,7 +215,7 @@ final class StudioModel: ObservableObject {
     var autoZoomConfig: AutoZoomConfig {
         var c = AutoZoomConfig()
         let v = UserDefaults.standard.double(forKey: "autoZoomDefaultScale")
-        if v > 1 { c.defaultScale = v }
+        if v >= ZoomBlock.minScale { c.defaultScale = min(v, ZoomBlock.maxScale) }
         let s = UserDefaults.standard.double(forKey: "autoZoomDefaultSensitivity")
         if s > 0 && s <= 1 { c.defaultSensitivity = s }
         if let s = zoomDefaultSensitivity { c.defaultSensitivity = min(max(s, 0), 1) }
@@ -1505,8 +1505,23 @@ final class StudioModel: ObservableObject {
     func setZoomScale(_ v: Double) {
         guard let id = selectedZoomBlockID,
               let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
-        zoomBlocks[i].scale = min(max(1, v), 6)
+        zoomBlocks[i].scale = min(max(ZoomBlock.minScale, v), ZoomBlock.maxScale)
         applyVideoComposition()
+    }
+
+    /// Whether the selected manual zoom block can be aimed on the canvas
+    /// (always true in overflow mode; in contained mode only when the scaled
+    /// picture exceeds the framing region on at least one axis).
+    var canPanSelectedManualZoom: Bool {
+        if selectedZoomOverflow { return true }
+        let canvas = previewCanvasSize
+        guard canvas.width > 0, canvas.height > 0 else { return true }
+        let rects = screenPlacementRects(canvas: canvas)
+        let canvasRect = CGRect(origin: .zero, size: canvas)
+        return StudioCompositor.canPanContained(
+            scale: CGFloat(max(ZoomBlock.minScale, selectedZoomScale)),
+            content: rects.fit ?? canvasRect,
+            region: rects.frame ?? canvasRect)
     }
 
     /// The selected block's auto-scale settings; nil = one fixed scale (or
@@ -1528,7 +1543,7 @@ final class StudioModel: ObservableObject {
     /// The zoom level the selected block shows at the playhead (its own level,
     /// or the one its range picked for that moment).
     private func shownZoomLevel(of b: ZoomBlock) -> Double {
-        let level = max(1, b.scale ?? autoZoomConfig.defaultScale)
+        let level = max(ZoomBlock.minScale, b.scale ?? autoZoomConfig.defaultScale)
         guard ZoomAutoScaler.expands(b) else { return level }
         let now = min(max(currentTime, b.begin), b.end - 1e-6)
         func shown(at t: Double) -> Double? {
@@ -1560,7 +1575,7 @@ final class StudioModel: ObservableObject {
         zoomBlocks[i].show = b.effectiveShow
         if on {
             let start = zoomDefaultAuto ?? ZoomAutoScale()
-            let level = max(1, b.scale ?? autoZoomConfig.defaultScale)
+            let level = max(ZoomBlock.minScale, b.scale ?? autoZoomConfig.defaultScale)
             zoomBlocks[i].auto = ZoomAutoScale(min: min(start.min, level),
                                                max: max(start.max, level),
                                                fitReveals: start.fitReveals)
@@ -2018,7 +2033,7 @@ final class StudioModel: ObservableObject {
             sampled = AutoZoomTrack.sample(at: t, track: build())
         }
         let p: CGPoint
-        if sampled.scale > 1 {
+        if abs(sampled.scale - 1) > 1e-4 || sampled.weight > 1e-4 {
             p = sampled.focus
         } else if let c = CursorOverlay.position(at: t, in: cursorSamples)?.p {
             p = c

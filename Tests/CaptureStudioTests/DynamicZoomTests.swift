@@ -54,8 +54,8 @@ import CoreGraphics
         #expect(ZoomBlock(begin: 0, end: 1, auto: ZoomAutoScale()).effectiveShow == .auto)
         // Missing fields, odd values, a reversed and out-of-range range.
         let odd = try JSONDecoder().decode(
-            ZoomAutoScale.self, from: Data(#"{"min":9,"max":0.5,"fitReveals":"x"}"#.utf8))
-        #expect(odd == ZoomAutoScale(min: 1.1, max: 6, fitReveals: true))
+            ZoomAutoScale.self, from: Data(#"{"min":9,"max":0.2,"fitReveals":"x"}"#.utf8))
+        #expect(odd == ZoomAutoScale(min: 0.5, max: 6, fitReveals: true))
         // A project saved while "leave" lived inside the range: it becomes Show,
         // until Show is chosen; it is not written back.
         let old = try JSONDecoder().decode(ZoomBlock.self, from: Data(

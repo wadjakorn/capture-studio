@@ -23,15 +23,14 @@ import CoreGraphics
     private var region: CGRect { CGRect(origin: .zero, size: canvas) }
     private let focus = CGPoint(x: 243.7, y: 592.7)
 
-    /// Composed on-screen position of the canvas centre, modelling
-    /// `CameraCompositor.magnify`'s `scale <= 1.0001` early-return (below the
-    /// threshold the frame is drawn at its natural placement = canvas centre).
+    /// Composed on-screen position of the canvas centre through `CanvasZoom`
+    /// (the exact mapping `CameraCompositor.magnify` uses).
     private func outputCentre(scale: CGFloat, weight: CGFloat) -> CGPoint {
         let c = CGPoint(x: canvas.width / 2, y: canvas.height / 2)
-        guard scale > 1.0001 else { return c }
+        if abs(scale - 1) <= 1e-4 && weight <= 1e-4 { return c }
         let t = StudioCompositor.recenterTarget(focus: focus, weight: weight, scale: scale,
                                                 content: content, region: region, clamp: true)
-        return CGPoint(x: t.x + scale * (c.x - focus.x), y: t.y + scale * (c.y - focus.y))
+        return CanvasZoom(scale: scale, focus: focus, target: t).map(c)
     }
 
     @Test func recenterIsInPlaceAtZeroWeight() {

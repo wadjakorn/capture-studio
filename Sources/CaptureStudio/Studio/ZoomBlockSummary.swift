@@ -41,7 +41,7 @@ enum ZoomBlockSummary {
     static func story(of block: ZoomBlock, in blocks: [ZoomBlock], cursor: [CursorSample],
                       sourceSize: CGSize, config: AutoZoomConfig,
                       cuts: [Range<Double>] = []) -> ZoomBlockStory {
-        let level = max(1, block.scale ?? config.defaultScale)
+        let level = max(ZoomBlock.minScale, block.scale ?? config.defaultScale)
         guard (block.mode ?? .follow) == .follow else {
             return ZoomBlockStory(phases: [ZoomPhase(begin: block.begin, end: block.end,
                                                      kind: .spot, scale: level)])

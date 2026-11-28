@@ -16,7 +16,8 @@ struct ZoomCanvasOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
-            if let block = activeManualBlock, model.renderSize.width > 0 {
+            if let block = activeManualBlock, model.canPanSelectedManualZoom,
+               model.renderSize.width > 0 {
                 let videoRect = aspectFitRect(model.renderSize, in: geo.size)
                 let viewScale = videoRect.width / model.renderSize.width
                 reticle
@@ -60,7 +61,7 @@ struct ZoomCanvasOverlay: View {
                     dragStart = CGPoint(x: block.focusX ?? 0.5, y: block.focusY ?? 0.5)
                 }
                 guard let start = dragStart else { return }
-                let scale = max(1, model.selectedZoomScale)
+                let scale = max(ZoomBlock.minScale, model.selectedZoomScale)
                 let dx = Double(value.translation.width / viewScale) / Double(model.renderSize.width) / scale
                 let dy = Double(value.translation.height / viewScale) / Double(model.renderSize.height) / scale
                 model.setZoomTarget(x: Double(start.x) + dx, y: Double(start.y) + dy)

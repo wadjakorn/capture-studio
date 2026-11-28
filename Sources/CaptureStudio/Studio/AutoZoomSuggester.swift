@@ -294,7 +294,7 @@ enum AutoZoomSuggester {
         func boundedHold(_ item: Item, scale: Double?) -> CGPoint? {
             guard let hold = item.hold else { return nil }
             guard let window = item.holdWindow, let view = config.viewSize,
-                  let s = config.fixedScale ?? scale ?? config.defaultScale, s >= 1
+                  let s = config.fixedScale ?? scale ?? config.defaultScale, s >= ZoomBlock.minScale
             else { return hold }
             let half = CGSize(width: view.width / (2 * s), height: view.height / (2 * s))
             let free = CGRect(x: half.width, y: half.height,
@@ -315,9 +315,8 @@ enum AutoZoomSuggester {
             guard let auto = config.auto, config.fixedScale == nil,
                   let window = item.holdWindow, let view = config.viewSize,
                   window.width > 0, window.height > 0 else { return run }
-            let raw = (1 - 2 * ZoomShotPlanner.boundMargin)
-                * min(Double(view.width / window.width), Double(view.height / window.height))
-            return max(min((raw * 20 + 1e-9).rounded(.down) / 20, auto.max), auto.min)
+            return ZoomAutoScaler.fitScale(subject: window, view: view,
+                                           min: auto.min, max: auto.max) ?? run
         }
         func emit(_ begin: Double, _ end: Double, hold: CGPoint?, scale: Double?, made: ZoomMade) {
             // Back to master time, clamped into the requested span.

@@ -67,6 +67,9 @@ struct AutoZoomConfig {
     /// Filled in by `ZoomAutoScaler`: stretches that show the window only — no
     /// leaning toward what a click opened.
     var windowOnly: [TimeSpan] = []
+    /// Filled in by `ZoomAutoScaler`: piece IDs produced by expanding an auto
+    /// block, so a 1.0× piece of an auto block still recentres cleanly.
+    var expandedBlockIDs: Set<UUID> = []
 
     /// Returns a copy with all master-timeline hints mapped onto the cut
     /// timeline. Shared by `StudioModel` (preview + export) and
@@ -112,6 +115,7 @@ enum AutoZoomTrack {
             config.softSeams = x.softSeams
             config.pointerHolds = x.pointerHolds
             config.windowOnly = x.windowOnly
+            config.expandedBlockIDs = x.expandedBlockIDs
         }
         let sorted = blocks.filter { $0.end - $0.begin > 0 }
             .sorted { $0.begin < $1.begin }
@@ -192,7 +196,7 @@ enum AutoZoomTrack {
             .filter { $0 > runStart + 1e-9 && $0 < runEnd - 1e-9 }.sorted()
 
         func geometry(_ b: ZoomBlock) -> BlockGeometry {
-            let hold = max(1, b.scale ?? config.defaultScale)
+            let hold = max(ZoomBlock.minScale, b.scale ?? config.defaultScale)
             let half = CGSize(width: view.width / (2 * hold), height: view.height / (2 * hold))
             let overflow = b.overflow ?? config.defaultOverflow
             // Contained: the view stays inside the content (mirrors the
@@ -441,6 +445,19 @@ enum AutoZoomTrack {
         var focus = origin
         var emitted = 0
 
+        // Only skip recentering when the entire run consists of raw user blocks
+        // sitting at exactly 1× in contained full-canvas geometry (where 1× has
+        // no room to pan anyway). Pieces of an expanded auto block, a 1× block
+        // touching a zoomed block, overflow blocks, or framing-window/letterbox
+        // layouts still recentre so panning and blends across 1× never snap.
+        let canRecentreAtOne = abs(view.width - content.width) > 1e-3
+            || abs(view.height - content.height) > 1e-3
+        let runIsFixedNoZoom = !canRecentreAtOne && run.allSatisfy { b in
+            !config.expandedBlockIDs.contains(b.id)
+                && !(b.overflow ?? config.defaultOverflow)
+                && abs(max(ZoomBlock.minScale, b.scale ?? config.defaultScale) - 1) <= 1e-4
+        }
+
         var t = runStart, bi = 0
         while t < runEnd - 1e-9 {
             while bi < run.count - 1 && t >= run[bi].end - 1e-9 { bi += 1 }
@@ -448,11 +465,10 @@ enum AutoZoomTrack {
 
             // Scale = run envelope × blended target. weight (recenter blend) tracks
             // the envelope: full inside the run, easing to 0 only at the run edges,
-            // and stays 0 when there is no magnification (target ≤ 1) so an
-            // un-zoomed block never recenters.
+            // and stays 0 only for a pure fixed-1× run.
             let env = envelope(t, runStart: runStart, runEnd: runEnd, rIn: rIn, rOut: rOut)
             let target = blendedTarget(t, run: run, config: config)
-            let weight = target > 1 ? env : 0
+            let weight = runIsFixedNoZoom ? 0 : env
 
             while next < moves.count && startTime(moves[next]) <= t {
                 active.append(moves[next]); next += 1
@@ -477,10 +493,11 @@ enum AutoZoomTrack {
             }
             focus = CGPoint(x: min(max(fx, 0), Double(sourceSize.width)),
                             y: min(max(fy, 0), Double(sourceSize.height)))
-            // Dip the held target, never the enveloped product: the dipped scale
-            // stays above 1 (scale 1 with a non-zero weight would un-recentre the
-            // frame) even across a seam into a lower-scale block or inside a ramp.
-            let dipped = max(min(target, ZoomShotPlanner.dipFloor), target * dip)
+            // Dip only when zooming in above `dipFloor` so a target ≤ dipFloor
+            // (including zoom-outs below 1×) is never distorted.
+            let dipped = target > ZoomShotPlanner.dipFloor
+                ? max(ZoomShotPlanner.dipFloor, target * dip)
+                : target
             let scale = 1 + (dipped - 1) * env
 
             // A camera cut between two keyframes: pin both sides of it so the
@@ -549,7 +566,7 @@ enum AutoZoomTrack {
     /// with different scales interpolate rather than stepping.
     private static func blendedTarget(_ t: Double, run: [ZoomBlock],
                                       config: AutoZoomConfig) -> Double {
-        func tgt(_ b: ZoomBlock) -> Double { max(1, b.scale ?? config.defaultScale) }
+        func tgt(_ b: ZoomBlock) -> Double { max(ZoomBlock.minScale, b.scale ?? config.defaultScale) }
         func span(_ b: ZoomBlock) -> Double { b.end - b.begin }
         var i = 0
         while i < run.count - 1 && t >= run[i].end - 1e-9 { i += 1 }

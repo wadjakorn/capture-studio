@@ -42,6 +42,35 @@ enum ZoomAutoScaler {
         /// What the picture stays with over each stretch of the expanded
         /// blocks, with the scale it takes there (for the editor's summary).
         var phases: [ZoomPhase] = []
+        /// IDs of emitted pieces that came from expanding an auto/content block
+        /// (not raw user fixed blocks), so an expanded 1.0× piece still recentres.
+        var expandedBlockIDs: Set<UUID> = []
+    }
+
+    /// Bare scale (`view / subject`) with no margin. Pure — shared by `fitScale`
+    /// and `fits` so below-1× logic never double-divides by `room`.
+    static func bareFit(subject: CGRect?, view: CGSize) -> Double? {
+        guard let s = subject, s.width > 0, s.height > 0, view.width > 0, view.height > 0
+        else { return nil }
+        return Swift.min(Double(view.width / s.width), Double(view.height / s.height))
+    }
+
+    /// Scale at which `subject` fills `view`, kept inside `min...max` and
+    /// floored to 0.05. Keeps `boundMargin` at ≥ 1× and drops the margin below
+    /// 1× so the picture never shrinks below 1× just to add a border.
+    static func fitScale(subject: CGRect?, view: CGSize, min: Double, max: Double) -> Double? {
+        guard let bare = bareFit(subject: subject, view: view) else { return nil }
+        let room = 1 - 2 * ZoomShotPlanner.boundMargin
+        let padded = room * bare
+        let raw = padded < 1 ? Swift.min(1, bare) : padded
+        return Swift.max(Swift.min((raw * 20 + 1e-9).rounded(.down) / 20, max), min)
+    }
+
+    /// Whether `view` can hold `subject` at or above `min` (nearly edge-to-edge
+    /// counts: the margin is a nicety, not a reason to give up on it).
+    static func fits(subject: CGRect?, view: CGSize, min: Double) -> Bool {
+        guard let bare = bareFit(subject: subject, view: view) else { return false }
+        return bare * ZoomShotPlanner.holdFill >= min - 1e-9
     }
 
     /// `config` carries the windows, reveals, view and content geometry, all
@@ -106,7 +135,7 @@ enum ZoomAutoScaler {
                                     into out: inout Expansion) {
         guard let first = group.first, let last = group.last else { return }
         let show = first.effectiveShow
-        let level = Swift.max(1, first.scale ?? config.defaultScale)
+        let level = Swift.max(ZoomBlock.minScale, first.scale ?? config.defaultScale)
         let auto = first.auto.map {
             Settings(min: $0.min, max: $0.max, fitReveals: $0.fitReveals, show: show)
         } ?? Settings(min: level, max: level, fitReveals: false, show: show)
@@ -121,26 +150,12 @@ enum ZoomAutoScaler {
         let holdsWindow = show == .window || show == .both
         if show == .window { out.windowOnly.append(TimeSpan(begin: g0, end: g1)) }
         let contained = holdsWindow || !(first.overflow ?? config.defaultOverflow)
-        let room = 1 - 2 * ZoomShotPlanner.boundMargin
 
-        func rawFit(_ subject: CGRect?) -> Double? {
-            guard let s = subject, s.width > 0, s.height > 0, view.width > 0, view.height > 0
-            else { return nil }
-            return room * Swift.min(Double(view.width / s.width), Double(view.height / s.height))
-        }
-        /// The scale at which `subject` and the camera's margin fill the frame,
-        /// kept inside the block's range: a subject too large for the least
-        /// zoom gets the least zoom — as much of it as the user allows.
         func fit(_ subject: CGRect?) -> Double? {
-            rawFit(subject).map {
-                Swift.max(Swift.min(($0 * 20 + 1e-9).rounded(.down) / 20, auto.max), auto.min)
-            }
+            Self.fitScale(subject: subject, view: view, min: auto.min, max: auto.max)
         }
-        /// Whether the frame can hold `subject` somewhere in the range — nearly
-        /// edge to edge counts (`holdFill`): the margin is a nicety, not a
-        /// reason to give up on it.
         func fits(_ subject: CGRect?) -> Bool {
-            (rawFit(subject) ?? 0) / room * ZoomShotPlanner.holdFill >= auto.min - 1e-9
+            Self.fits(subject: subject, view: view, min: auto.min)
         }
         func clip(_ r: CGRect) -> CGRect? {
             let c = r.intersection(content)
@@ -362,6 +377,7 @@ enum ZoomAutoScaler {
                     out.softSeams.append(piece.begin)
                 }
                 out.blocks.append(piece)
+                out.expandedBlockIDs.insert(piece.id)
                 firstOfBlock = false
             }
         }

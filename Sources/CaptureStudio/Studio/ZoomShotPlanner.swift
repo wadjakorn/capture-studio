@@ -78,7 +78,8 @@ enum ZoomShotPlanner {
         }
         return peak
     }()
-    /// A dip never takes the scale below this (scale 1 would un-recentre the frame).
+    /// Lowest scale a zoom-in travel dip may reach; targets at or below this
+    /// (including zoom-outs below 1×) do not dip.
     static let dipFloor = 1.1
     /// A shot leaning toward content keeps the pointer path inside this fraction
     /// of the safe zone, so ordinary jitter does not push it straight back out.
@@ -439,7 +440,7 @@ enum ZoomShotPlanner {
     /// cut must not pump the zoom), just enough to hold the peak on-screen speed
     /// at `vMax`, and never below `dipFloor`.
     static func dipRatio(hold: Double, dNorm: Double, d: Double) -> Double {
-        guard d >= dMax - 1e-9, dNorm > 0, hold > 0 else { return 1 }
+        guard d >= dMax - 1e-9, dNorm > 0, hold > dipFloor else { return 1 }
         let floor = min(1, dipFloor / hold)
         return min(max(vMax * d / (easePeak * dNorm), floor), 1)
     }

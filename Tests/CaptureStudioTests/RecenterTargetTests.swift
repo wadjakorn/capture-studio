@@ -227,12 +227,11 @@ import CoreGraphics
                                         cursorSamples: cursor, sourceSize: hd)
         func onScreen(_ t: Double) -> CGPoint {
             let z = AutoZoomTrack.sample(at: t, track: track)
-            guard z.scale > 1.0001 else { return p }
+            if abs(z.scale - 1) <= 1e-4 && z.weight <= 1e-4 { return p }
             let target = StudioCompositor.recenterTarget(
                 focus: z.focus, weight: z.weight, scale: z.scale, content: canvas,
                 region: canvas, clamp: true)
-            return CGPoint(x: target.x + z.scale * (p.x - z.focus.x),
-                           y: target.y + z.scale * (p.y - z.focus.y))
+            return CanvasZoom(scale: z.scale, focus: z.focus, target: target).map(p)
         }
         var prev = onScreen(2)
         var t = 2.0

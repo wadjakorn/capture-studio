@@ -255,9 +255,12 @@ enum ZoomMode: String, Codable {
 /// at a time), mirroring `CameraBlock`. Adjacent (touching) blocks form one
 /// continuous zoom "run" — the zoom holds across their shared boundary instead of
 /// dropping to 1×, so follow↔manual can be switched mid-zoom seamlessly. `scale`
-/// is the target magnification (≥1); nil means use the global default
-/// (`autoZoomDefaultScale`).
+/// is the target magnification (`minScale…maxScale`, 0.5…6); nil means use the
+/// global default (`autoZoomDefaultScale`).
 struct ZoomBlock: Codable, Equatable, Identifiable {
+    static let minScale = 0.5
+    static let maxScale = 6.0
+
     var id: UUID
     var begin: Double
     var end: Double
@@ -389,8 +392,7 @@ enum ZoomShow: String, Codable, CaseIterable, Equatable {
 /// or odd field takes its default, so a project from another version never
 /// fails to open over it.
 struct ZoomAutoScale: Codable, Equatable {
-    /// Above 1: at exactly 1× there is no zoom to recentre.
-    static let scaleLimits = 1.1...6.0
+    static let scaleLimits = ZoomBlock.minScale...ZoomBlock.maxScale
     static let defaultMin = 1.5
     static let defaultMax = 3.0
 

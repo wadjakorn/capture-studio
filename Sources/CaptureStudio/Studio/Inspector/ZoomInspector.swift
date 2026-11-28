@@ -175,7 +175,17 @@ struct ZoomInspector: View {
         case .holdWindow: what = "On the window (pointer elsewhere)"
         case .spot: what = "Fixed spot"
         }
-        return String(format: "%@ – %@   %@ · %.1f×", clock(p.begin), clock(p.end), what, p.scale)
+        return "\(clock(p.begin)) – \(clock(p.end))   \(what) · \(formatScale(p.scale))"
+    }
+
+    /// Two decimals below 1× (so 0.75× does not round to 0.8×), one at ≥ 1×.
+    static func formatScale(_ s: Double) -> String {
+        s < 1 - 1e-4 ? String(format: "%.2f×", s) : String(format: "%.1f×", s)
+    }
+
+    /// Snap the fixed zoom slider cleanly to 1.0× within ±0.03.
+    static func snapFixedScale(_ v: Double) -> Double {
+        abs(v - 1.0) <= 0.03 ? 1.0 : v
     }
 
     /// The clicks whose opened content the picture leans toward, by time —
@@ -339,7 +349,7 @@ struct ZoomInspector: View {
                     Text("Changes by itself between")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text(String(format: "%.1f× – %.1f×", auto.min, auto.max))
+                    Text("\(Self.formatScale(auto.min)) – \(Self.formatScale(auto.max))")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 RangeSlider(
@@ -374,13 +384,13 @@ struct ZoomInspector: View {
             } else {
                 HStack {
                     Spacer()
-                    Text(String(format: "%.1f×", model.selectedZoomScale))
+                    Text(Self.formatScale(model.selectedZoomScale))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Slider(
                     value: Binding(get: { model.selectedZoomScale },
-                                   set: { model.setZoomScale($0) }),
-                    in: 1...6,
+                                   set: { model.setZoomScale(Self.snapFixedScale($0)) }),
+                    in: ZoomBlock.minScale...ZoomBlock.maxScale,
                     onEditingChanged: { editing in if !editing { model.commitZoomEdit() } }
                 )
                 if !spot && nothingToFit {

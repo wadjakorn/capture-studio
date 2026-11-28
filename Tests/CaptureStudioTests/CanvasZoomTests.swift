@@ -9,8 +9,12 @@ import CoreGraphics
     @Test func identityLeavesGeometryAlone() {
         let r = CGRect(x: 10, y: 20, width: 30, height: 40)
         #expect(CanvasZoom.identity.map(r) == r)
-        #expect(CanvasZoom(scale: 1, focus: CGPoint(x: 5, y: 5), target: CGPoint(x: 90, y: 90))
+        #expect(CanvasZoom(scale: 1, focus: CGPoint(x: 5, y: 5), target: CGPoint(x: 5, y: 5))
             .map(r) == r)
+        // A pure pan at exactly 1× is NOT identity — must not drop the translation.
+        let pan = CanvasZoom(scale: 1, focus: CGPoint(x: 5, y: 5), target: CGPoint(x: 90, y: 90))
+        #expect(!pan.isIdentity)
+        #expect(pan.map(CGPoint(x: 5, y: 5)) == CGPoint(x: 90, y: 90))
     }
 
     @Test func mapsPointsAndRectsLikeTheMagnifiedVideo() {
