@@ -17,6 +17,13 @@ struct WindowCandidate: Equatable, Sendable {
 enum ActiveWindow {
     /// Smaller than this (points, either side) is not a window worth framing.
     static let minSide = 50.0
+    /// Highest window layer tracked in the scene log: ordinary windows (0)
+    /// through floating panels (3) and modal panels/sheets (8). Excludes menu
+    /// bar, Dock, status items, popups, and overlays.
+    static let maxSceneLayer = 8
+    /// Cap tracked windows per sample so pathological workspaces cannot bloat
+    /// `windows.jsonl`.
+    static let maxTrackedWindows = 24
 
     /// `candidates` front to back. The first ordinary (layer 0), visible window
     /// of a useful size that contains `pointer` and touches the captured
@@ -34,6 +41,101 @@ enum ActiveWindow {
             return c.frame.intersects(captured) ? c : nil
         }
         return nil
+    }
+
+    /// Every visible ordinary/panel window (`0...maxSceneLayer`) of useful size
+    /// touching `captured`, front to back, capped at `maxTrackedWindows`.
+    static func visibleWindows(_ candidates: [WindowCandidate], captured: CGRect,
+                               ownPID: Int32, contentIDs: Set<Int>) -> [WindowCandidate] {
+        var out: [WindowCandidate] = []
+        var seen: Set<Int> = []
+        for c in candidates {
+            guard c.id > 0, c.layer >= 0, c.layer <= maxSceneLayer, c.alpha > 0,
+                  Double(c.frame.width) >= minSide, Double(c.frame.height) >= minSide,
+                  c.frame.intersects(captured) else { continue }
+            if c.pid == ownPID && !contentIDs.contains(c.id) { continue }
+            guard seen.insert(c.id).inserted else { continue }
+            out.append(c)
+            if out.count >= maxTrackedWindows { break }
+        }
+        return out
+    }
+}
+
+/// Diffs the full visible window scene into compact appear/move/disappear/order
+/// events. Pure — unit-tested.
+struct WindowSceneLog {
+    /// Edge/size delta (points) below which a window counts as stationary.
+    static let moveDeadband = 2.0
+
+    struct Entry: Equatable {
+        var hostTime: Double
+        var event: SceneWindowEvent
+    }
+
+    private struct Tracked {
+        var frame: CGRect
+        var layer: Int
+    }
+
+    private var active: [Int: Tracked] = [:]
+    private var order: [Int] = []
+    private(set) var entries: [Entry] = []
+
+    mutating func note(hostTime: Double, windows: [WindowCandidate]) {
+        let newOrder = windows.map(\.id)
+        let newSet = Set(newOrder)
+
+        // 1. Disappearances.
+        for id in order where !newSet.contains(id) {
+            active.removeValue(forKey: id)
+            entries.append(Entry(hostTime: hostTime, event: .disappear(t: 0, wid: id)))
+        }
+        var expectedOrder = order.filter { newSet.contains($0) }
+
+        // 2. Appearances and geometry/layer updates.
+        for (z, w) in windows.enumerated() {
+            if let prev = active[w.id] {
+                let moved = abs(Double(prev.frame.minX - w.frame.minX)) >= Self.moveDeadband
+                    || abs(Double(prev.frame.minY - w.frame.minY)) >= Self.moveDeadband
+                    || abs(Double(prev.frame.width - w.frame.width)) >= Self.moveDeadband
+                    || abs(Double(prev.frame.height - w.frame.height)) >= Self.moveDeadband
+                if moved || prev.layer != w.layer {
+                    active[w.id] = Tracked(frame: w.frame, layer: w.layer)
+                    entries.append(Entry(
+                        hostTime: hostTime,
+                        event: .move(t: 0, wid: w.id,
+                                     x: Double(w.frame.minX), y: Double(w.frame.minY),
+                                     w: Double(w.frame.width), h: Double(w.frame.height),
+                                     layer: w.layer)))
+                }
+            } else {
+                active[w.id] = Tracked(frame: w.frame, layer: w.layer)
+                entries.append(Entry(
+                    hostTime: hostTime,
+                    event: .appear(t: 0, wid: w.id, z: z,
+                                   x: Double(w.frame.minX), y: Double(w.frame.minY),
+                                   w: Double(w.frame.width), h: Double(w.frame.height),
+                                   layer: w.layer)))
+                let idx = min(z, expectedOrder.count)
+                expectedOrder.insert(w.id, at: idx)
+            }
+        }
+
+        // 3. Emit one compact z-order line only when surviving/appeared windows
+        //    do not already match `newOrder`.
+        if expectedOrder != newOrder {
+            entries.append(Entry(hostTime: hostTime, event: .order(t: 0, order: newOrder)))
+        }
+        order = newOrder
+    }
+
+    func events(anchorHostTime: Double) -> [SceneWindowEvent] {
+        entries.map {
+            var ev = $0.event
+            ev.t = (($0.hostTime - anchorHostTime) * 10_000).rounded() / 10_000
+            return ev
+        }
     }
 }
 
@@ -79,9 +181,16 @@ struct WindowLog {
 final class WindowTracker {
     private struct State {
         var log = WindowLog()
+        var sceneLog = WindowSceneLog()
+        var lastSceneHostTime = -Double.infinity
+        var pendingScene = false
         var busy = false
         var generation = 0
     }
+
+    /// Minimum interval between routine scene-log diffs (~5 Hz on the 10 Hz
+    /// timer); clicks and the initial sample latch `pendingScene`.
+    private static let sceneInterval = 0.19
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue = DispatchQueue(label: "dev.wadjakorn.capture-studio.window-tracker",
@@ -99,10 +208,17 @@ final class WindowTracker {
         isTracking = true
         self.captured = captured
         primaryScreenHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
-        state.withLock { $0.log = WindowLog(); $0.busy = false; $0.generation += 1 }
+        state.withLock {
+            $0.log = WindowLog()
+            $0.sceneLog = WindowSceneLog()
+            $0.lastSceneHostTime = -Double.infinity
+            $0.pendingScene = false
+            $0.busy = false
+            $0.generation += 1
+        }
 
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
+            Task { @MainActor in self?.sample(forceScene: false) }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -111,7 +227,7 @@ final class WindowTracker {
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         let handler: (NSEvent) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                MainActor.assumeIsolated { self?.sample() }
+                MainActor.assumeIsolated { self?.sample(forceScene: true) }
             }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler) {
@@ -123,24 +239,25 @@ final class WindowTracker {
         }) {
             monitors.append(local)
         }
-        sample()
+        sample(forceScene: true)
     }
 
     /// Stops tracking and writes windows.jsonl. Nothing is written when
     /// nothing was seen.
     func stopAndWrite(to url: URL, screenAnchorHostTime: Double) throws {
         guard isTracking else { return }
-        let log = halt()
+        let (log, sceneLog) = halt()
         let lines = log.lines(anchorHostTime: screenAnchorHostTime)
-        guard !lines.isEmpty else { return }
-        try WindowsCodec.encodeLines(lines).write(to: url, options: .atomic)
+        let scene = sceneLog.events(anchorHostTime: screenAnchorHostTime)
+        guard !lines.isEmpty || !scene.isEmpty else { return }
+        try WindowsCodec.encodeAll(pointer: lines, scene: scene).write(to: url, options: .atomic)
     }
 
     func cancel() {
         _ = halt()
     }
 
-    private func halt() -> WindowLog {
+    private func halt() -> (WindowLog, WindowSceneLog) {
         isTracking = false
         timer?.invalidate()
         timer = nil
@@ -148,21 +265,28 @@ final class WindowTracker {
         monitors.removeAll()
         // A sample still in flight belongs to the old generation and is dropped.
         return state.withLock { s in
-            let log = s.log
+            let logs = (s.log, s.sceneLog)
             s.log = WindowLog()
+            s.sceneLog = WindowSceneLog()
+            s.lastSceneHostTime = -Double.infinity
+            s.pendingScene = false
             s.generation += 1
-            return log
+            return logs
         }
     }
 
-    private func sample() {
+    private func sample(forceScene: Bool) {
         guard isTracking else { return }
-        let generation: Int? = state.withLock { s in
+        let hostTime = EventTracker.nowHostTime()
+        let ticket: (generation: Int, captureScene: Bool)? = state.withLock { s in
+            if forceScene { s.pendingScene = true }
             guard !s.busy else { return nil }
             s.busy = true
-            return s.generation
+            let captureScene = s.pendingScene || (hostTime - s.lastSceneHostTime >= Self.sceneInterval)
+            if captureScene { s.pendingScene = false }
+            return (s.generation, captureScene)
         }
-        guard let generation else { return }
+        guard let ticket else { return }
 
         let mouse = NSEvent.mouseLocation
         let pointer = CGPoint(x: Double(mouse.x), y: primaryScreenHeight - Double(mouse.y))
@@ -171,17 +295,25 @@ final class WindowTracker {
         let contentIDs = Set(CaptureContentWindows.shared.snapshot
             .filter { $0.isVisible }
             .flatMap { [$0.windowNumber] + $0.sheetNumbers })
-        let hostTime = EventTracker.nowHostTime()
         let state = self.state
 
         queue.async {
-            let window = ActiveWindow.pick(Self.onScreenWindows(), pointer: pointer,
+            let candidates = Self.onScreenWindows()
+            let window = ActiveWindow.pick(candidates, pointer: pointer,
                                            captured: captured, ownPID: ownPID,
                                            contentIDs: contentIDs)
+            let visible = ticket.captureScene
+                ? ActiveWindow.visibleWindows(candidates, captured: captured,
+                                              ownPID: ownPID, contentIDs: contentIDs)
+                : nil
             state.withLock { s in
+                guard s.generation == ticket.generation else { return }
                 s.busy = false
-                guard s.generation == generation else { return }
                 s.log.note(hostTime: hostTime, window: window)
+                if let visible {
+                    s.sceneLog.note(hostTime: hostTime, windows: visible)
+                    s.lastSceneHostTime = hostTime
+                }
             }
         }
     }

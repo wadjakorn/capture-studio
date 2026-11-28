@@ -264,6 +264,7 @@ final class StudioModel: ObservableObject {
         c.discontinuities = collapsedCutTimes
         c.reveals = zoomReveals
         c.windows = zoomWindows
+        c.sceneWindows = sceneWindows
         return c
     }
     var selectedBlock: CameraBlock? {
@@ -827,6 +828,8 @@ final class StudioModel: ObservableObject {
             cursorSamples = []; clickSamples = []; zoomActivity = ZoomActivity()
             mouseDownTimes = []
             zoomWindows = []
+            sceneWindows = []
+            sceneWindowEvents = []
             keyData = KeyData.of(meta: meta?.keyCapture, hasKeyEvents: false)
             holdsKeyCodes = false
             return
@@ -844,10 +847,20 @@ final class StudioModel: ObservableObject {
         clickSamples = s.clicks.filter { $0.t <= dur + 0.001 }
         mouseDownTimes = events.filter { $0.e == .down }.map(\.t).sorted()
         // Optional (recordings made before it existed have none).
-        zoomWindows = (try? Data(contentsOf: bundle.windowsURL)).map {
-            WindowHints.spans(lines: WindowsCodec.decodeLines($0), display: display,
-                              sourceSize: sourceSize, duration: dur)
-        } ?? []
+        if let rawWindows = try? Data(contentsOf: bundle.windowsURL) {
+            let decoded = WindowsCodec.decodeAll(rawWindows)
+            zoomWindows = WindowHints.spans(lines: decoded.pointer, display: display,
+                                            sourceSize: sourceSize, duration: dur)
+            sceneWindowEvents = decoded.scene
+            sceneWindows = decoded.scene.isEmpty
+                ? WindowHints.sceneSpansFromPointer(zoomWindows)
+                : WindowHints.sceneSpans(events: decoded.scene, display: display,
+                                         sourceSize: sourceSize, duration: dur)
+        } else {
+            zoomWindows = []
+            sceneWindowEvents = []
+            sceneWindows = []
+        }
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
         }
@@ -1308,6 +1321,15 @@ final class StudioModel: ObservableObject {
     /// The window under the pointer, in master time (remapped inside
     /// `withCollapsedTimeline`). Empty for recordings without `windows.jsonl`.
     private var zoomWindows: [WindowSpan] = []
+    /// All ordinary windows touching the captured area, in master time (from 0b
+    /// scene events, falling back to `zoomWindows` on legacy clips).
+    private(set) var sceneWindows: [SceneWindowSpan] = []
+    /// Raw scene events from `windows.jsonl` (master time), retained for
+    /// alternate layer/stability queries (e.g. dialogs/toasts in Part 4).
+    private(set) var sceneWindowEvents: [SceneWindowEvent] = []
+    /// Whether this clip has native 0b scene-window data (not just legacy
+    /// pointer-window fallback).
+    var hasSceneWindowData: Bool { !sceneWindowEvents.isEmpty }
     /// When the whole screen redrew, in master time.
     private var zoomWideMoments: [Double] = []
     /// The main video has been analysed (this session or from the bundle cache).
@@ -1596,13 +1618,19 @@ final class StudioModel: ObservableObject {
         }
         // The panel redraws with the playhead; the story only changes with what
         // it is made from.
+        let cfg = zoomTrackConfig(canvas: previewCanvasSize)
         let key = ZoomStoryKey(id: b.id, blocks: zoomBlocks, cuts: previewCuts,
                                canvas: previewCanvasSize, windows: zoomWindows.count,
-                               reveals: zoomReveals.count, defaults: autoZoomConfig.defaultScale)
+                               sceneWindows: sceneWindows.count, reveals: zoomReveals.count,
+                               defaults: autoZoomConfig.defaultScale,
+                               defaultOverflow: autoZoomConfig.defaultOverflow,
+                               defaultSensitivity: autoZoomConfig.defaultSensitivity,
+                               viewSize: cfg.viewSize ?? .zero,
+                               contentRect: cfg.contentRect ?? .zero)
         if let cached = zoomStoryCache, cached.key == key { return cached.story }
         let story = ZoomBlockSummary.story(of: b, in: zoomBlocks, cursor: cursorSamples,
                                            sourceSize: sourceSize,
-                                           config: zoomTrackConfig(canvas: previewCanvasSize),
+                                           config: cfg,
                                            cuts: previewCuts)
         zoomStoryCache = (key, story)
         return story
@@ -1613,8 +1641,13 @@ final class StudioModel: ObservableObject {
         var cuts: [Range<Double>]
         var canvas: CGSize
         var windows: Int
+        var sceneWindows: Int
         var reveals: Int
         var defaults: Double
+        var defaultOverflow: Bool
+        var defaultSensitivity: Double
+        var viewSize: CGSize
+        var contentRect: CGRect
     }
     private var zoomStoryCache: (key: ZoomStoryKey, story: ZoomBlockStory)?
 
@@ -1634,7 +1667,7 @@ final class StudioModel: ObservableObject {
     }
     /// Recordings made before window tracking have nothing for the window
     /// options to work with.
-    var hasWindowData: Bool { !zoomWindows.isEmpty }
+    var hasWindowData: Bool { !zoomWindows.isEmpty || !sceneWindows.isEmpty }
 
     /// Clear the override so the block follows the global default again.
     func resetZoomScale() {
@@ -3434,10 +3467,12 @@ final class StudioModel: ObservableObject {
         let snapClick = clickSamples
         let snapReveals = zoomReveals
         let snapWindows = zoomWindows
+        let snapSceneWindows = sceneWindows
         let snapCutTimes = collapsedCutTimes
         defer {
             zoomReveals = snapReveals
             zoomWindows = snapWindows
+            sceneWindows = snapSceneWindows
             collapsedCutTimes = snapCutTimes
             composition = snapComposition
             duration = snapDuration
@@ -3465,12 +3500,14 @@ final class StudioModel: ObservableObject {
         clickSamples = snapClick.compactMap { s in
             TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
         }
-        // Reveals were paired with their clicks in master time; only the click
-        // time moves.
-        zoomReveals = snapReveals.compactMap { r in
-            TimelineCut.point(r.t, cuts: cuts).map { var c = r; c.t = $0; return c }
-        }
-        zoomWindows = WindowHints.collapsed(snapWindows, cuts: cuts)
+        var collapsedHints = AutoZoomConfig()
+        collapsedHints.windows = snapWindows
+        collapsedHints.sceneWindows = snapSceneWindows
+        collapsedHints.reveals = snapReveals
+        collapsedHints = collapsedHints.collapsed(cuts: cuts)
+        zoomReveals = collapsedHints.reveals
+        zoomWindows = collapsedHints.windows
+        sceneWindows = collapsedHints.sceneWindows
         return body()
     }
 

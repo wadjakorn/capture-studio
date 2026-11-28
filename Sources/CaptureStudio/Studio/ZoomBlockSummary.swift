@@ -63,11 +63,7 @@ enum ZoomBlockSummary {
             cursor = cursor.compactMap { s in
                 TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
             }
-            cfg.windows = WindowHints.collapsed(config.windows, cuts: cuts)
-            cfg.reveals = config.reveals.compactMap { r in
-                TimelineCut.point(r.t, cuts: cuts).map { var c = r; c.t = $0; return c }
-            }
-            cfg.discontinuities = AutoZoomTrack.collapsedCutTimes(cuts)
+            cfg = cfg.collapsed(cuts: cuts)
             guard let s = TimelineCut.span(begin: block.begin, end: block.end, cuts: cuts) else {
                 return ZoomBlockStory()          // wholly cut away: nothing plays
             }

@@ -54,6 +54,9 @@ struct AutoZoomConfig {
     /// timeline. A follow shot inside one keeps its frame on that window
     /// (contained blocks only). Empty = no bound.
     var windows: [WindowSpan] = []
+    /// All visible ordinary windows on the track's timeline (from 0b's scene
+    /// log, falling back to `windows` on legacy clips).
+    var sceneWindows: [SceneWindowSpan] = []
     /// Filled in by `ZoomAutoScaler` (not for callers): block boundaries where
     /// an auto block changes scale — eased over a ramp instead of the short
     /// blend between two user blocks.
@@ -64,6 +67,22 @@ struct AutoZoomConfig {
     /// Filled in by `ZoomAutoScaler`: stretches that show the window only — no
     /// leaning toward what a click opened.
     var windowOnly: [TimeSpan] = []
+
+    /// Returns a copy with all master-timeline hints mapped onto the cut
+    /// timeline. Shared by `StudioModel` (preview + export) and
+    /// `ZoomBlockSummary.story` so playback, export, and the inspector story
+    /// never drift across cuts.
+    func collapsed(cuts: [Range<Double>]) -> AutoZoomConfig {
+        guard !cuts.isEmpty else { return self }
+        var c = self
+        c.windows = WindowHints.collapsed(windows, cuts: cuts)
+        c.sceneWindows = WindowHints.collapsed(sceneWindows, cuts: cuts)
+        c.reveals = reveals.compactMap { r in
+            TimelineCut.point(r.t, cuts: cuts).map { var n = r; n.t = $0; return n }
+        }
+        c.discontinuities = AutoZoomTrack.collapsedCutTimes(cuts)
+        return c
+    }
 }
 
 /// Pure pre-pass: turn zoom blocks + cursor samples into a `[ZoomKeyframe]`
