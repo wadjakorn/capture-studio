@@ -2,15 +2,17 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-/// Reframe (aspect ratio, pan, framing window) + background inspector — the
-/// "Frame" rail tab. Mirrors the bottom bar's `reframeControls` +
-/// `backgroundControls` content, arranged as titled sections.
+/// Reframe (aspect ratio, reposition, framing window) + background inspector —
+/// the "Frame" rail tab. Follows the four clarity rules:
+/// order = order of the work; hide what doesn't apply; plain names + readouts;
+/// no "Soon" placeholder clutter.
 struct FrameInspector: View {
     @ObservedObject var model: StudioModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            section("Aspect ratio") {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                inspectorHeading("Aspect ratio", "aspectratio")
                 Menu {
                     ForEach(CropAspect.allCases, id: \.self) { aspect in
                         Button {
@@ -28,47 +30,66 @@ struct FrameInspector: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .menuStyle(.button)
-                .help("Reframe aspect ratio")
+                .help("Output frame aspect ratio")
             }
 
-            section("Reposition") {
-                inspectorToggleRow("Pan video", systemImage: "hand.draw",
-                                    isOn: Binding(get: { model.panVideoMode },
-                                                  set: { model.panVideoMode = $0 }))
-                .disabled(!model.cropPannable)
-                .help("Move/pan the reframed video — drag the canvas to reposition it")
+            if model.cropPannable || model.cropAspect == .nineBySixteenTemplate {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    inspectorHeading("Reposition", "hand.draw")
 
-                if model.cropPannable {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
-                        Slider(value: Binding(get: { 1.2 - model.cropZoom },
-                                              set: { model.setCropZoom(1.2 - $0) }),
-                               in: 0.2...1.0) { editing in
+                    if model.cropPannable {
+                        inspectorToggleRow("Pan video", systemImage: "hand.draw",
+                                           isOn: Binding(get: { model.panVideoMode },
+                                                         set: { model.setPanVideoMode($0) }))
+                        .help("Drag the canvas to reposition the reframed video")
+
+                        if model.panVideoMode {
+                            if !model.cropCanPanNow {
+                                inspectorNote("Zoom in above 1.0× to pan this aspect ratio.")
+                            } else if !model.zoomBlocks.isEmpty {
+                                inspectorNote("Drag the video to reposition it. Auto zoom resumes when Pan video is off.")
+                            } else {
+                                inspectorNote("Drag the video on the canvas to reposition it.")
+                            }
+                        }
+
+                        let mag = 1.0 / max(0.2, model.cropZoom)
+                        inspectorSlider("Crop zoom",
+                                        readout: String(format: "%.1f×", mag),
+                                        value: Binding(
+                                            get: { 1.0 / max(0.2, model.cropZoom) },
+                                            set: { model.setCropZoom(1.0 / max(1.0, $0)) }
+                                        ),
+                                        range: 1.0...5.0) { editing in
                             if !editing { model.commitCropEdit() }
                         }
-                        .controlSize(.small)
+                        .help("Zoom into the reframed crop — drag the video to pan")
                     }
-                    .help("Crop zoom — drag the video to pan")
-                }
 
-                inspectorToggleRow("Safe-area guide", systemImage: "rectangle.dashed",
-                                    isOn: Binding(get: { model.templateGuideVisible },
-                                                  set: { model.templateGuideVisible = $0 }))
-                .disabled(model.cropAspect != .nineBySixteenTemplate)
-                .help("Toggle reels safe-area guide")
+                    if model.cropAspect == .nineBySixteenTemplate {
+                        inspectorToggleRow("Safe-area guide", systemImage: "rectangle.dashed",
+                                           isOn: Binding(get: { model.templateGuideVisible },
+                                                         set: { model.templateGuideVisible = $0 }))
+                        .help("Show 9:16 reels safe-area guide")
+                    }
+                }
             }
 
-            section("Framing window") {
-                inspectorToggleRow("Enable framing window", systemImage: "inset.filled.rectangle",
-                                    isOn: Binding(get: { model.frameEnabled },
-                                                  set: { model.setFrameEnabled($0) }))
-                .help("Framing window — mask the main video to a static rectangle it pans behind")
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                inspectorHeading("Framing window", "inset.filled.rectangle")
+                inspectorToggleRow("Mask video to a window", systemImage: "inset.filled.rectangle",
+                                   isOn: Binding(get: { model.frameEnabled },
+                                                 set: { model.setFrameEnabled($0) }))
+                .help("Mask the main video to a static rectangle it pans behind")
 
                 if model.frameEnabled {
-                    inspectorToggleRow("Show handles", systemImage: "slider.horizontal.below.rectangle",
-                                        isOn: Binding(get: { model.frameEditMode },
-                                                      set: { model.frameEditMode = $0 }))
-                    .help("Show framing window transform handles")
+                    inspectorToggleRow("Show resize handles", systemImage: "slider.horizontal.below.rectangle",
+                                       isOn: Binding(get: { model.frameEditMode },
+                                                     set: { model.frameEditMode = $0 }))
+                    .help("Show framing window resize handles on the canvas")
 
                     Button { model.resetFrame() } label: {
                         Label("Reset to full center", systemImage: "arrow.uturn.backward")
@@ -77,19 +98,17 @@ struct FrameInspector: View {
                 }
             }
 
-            if model.cropAspect.isFit {
-                section("Background") { backgroundControls }
-            }
-
-            section("Backdrop") {
-                placeholderToggleRow("Wallpaper / gradient")
+            if model.showsCanvasBackground {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    inspectorHeading("Background", "photo.artframe")
+                    backgroundControls
+                }
             }
         }
-        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Letterbox-bar background controls, shown only in template/fit mode:
-    /// pick Black / Blur / Photo, a blur-amount slider, and a delete button.
     @ViewBuilder private var backgroundControls: some View {
         Menu {
             Button { model.setCanvasBackground(.black) } label: {
@@ -108,23 +127,22 @@ struct FrameInspector: View {
                 } else { Text("Photo…") }
             }
         } label: {
-            Label("Fill", systemImage: "photo.artframe")
+            Label(model.canvasBackground.displayName, systemImage: "photo.artframe")
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .menuStyle(.button)
-        .help("Background fill for the letterbox bars")
+        .help("Background fill shown behind the video")
 
         if model.canvasBackground == .blur {
-            HStack(spacing: 4) {
-                Image(systemName: "drop").foregroundStyle(.secondary)
-                Slider(value: Binding(get: { model.canvasBackgroundBlur },
-                                      set: { model.setCanvasBackgroundBlur($0) }),
-                       in: 0...0.2) { editing in
-                    if !editing { model.commitCanvasBackgroundBlur() }
-                }
-                .controlSize(.small)
+            let pct = Int(((model.canvasBackgroundBlur / 0.2) * 100).rounded())
+            inspectorSlider("Blur amount",
+                            readout: "\(pct)%",
+                            value: Binding(get: { model.canvasBackgroundBlur },
+                                           set: { model.setCanvasBackgroundBlur($0) }),
+                            range: 0...0.2) { editing in
+                if !editing { model.commitCanvasBackgroundBlur() }
             }
-            .help("Background blur amount")
+            .help("Background blur strength")
         }
 
         if model.canvasBackground == .image {
@@ -134,7 +152,6 @@ struct FrameInspector: View {
         }
     }
 
-    /// Pick an image file and set it as the canvas background.
     private func pickBackgroundImage() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -142,14 +159,6 @@ struct FrameInspector: View {
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
             model.uploadBackgroundImage(from: url)
-        }
-    }
-
-    @ViewBuilder
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            content()
         }
     }
 }

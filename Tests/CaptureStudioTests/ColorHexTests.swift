@@ -14,4 +14,11 @@ import Testing
     @Test func fallsBackToWhiteOnGarbage() {
         #expect(Color(hexString: "nope").hexString() == "#FFFFFF")
     }
+    @Test func clampsOutOfGamutDisplayP3ToValidSixDigitHex() {
+        let p3Red = Color(.displayP3, red: 1, green: 0, blue: 0, opacity: 1)
+        let hex = p3Red.hexString()
+        #expect(hex.count == 7)
+        #expect(hex.hasPrefix("#"))
+        #expect(hex == "#FF0000")
+    }
 }

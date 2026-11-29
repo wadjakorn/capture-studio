@@ -1,33 +1,37 @@
 import SwiftUI
 
-/// Cursor appearance inspector — the "Cursor" rail tab. Mirrors the bottom
-/// bar's `cursorControls`, plus placeholder rows for future cursor styling.
+/// Pointer visibility and click-ring inspector — the "Cursor" rail tab.
 struct CursorInspector: View {
     @ObservedObject var model: StudioModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Cursor").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            if !model.hasCursorData {
+                inspectorHeading("Pointer", "cursorarrow")
+                inspectorEmptyState("No pointer data in this recording (recorded from a camera, not a display).")
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    inspectorHeading("Pointer", "cursorarrow")
 
-                inspectorToggleRow("Show cursor", systemImage: "cursorarrow",
-                                   isOn: Binding(get: { model.showCursor },
-                                                 set: { model.setShowCursor($0) }))
-                .help("Show the recorded cursor")
+                    inspectorToggleRow("Show pointer", systemImage: "cursorarrow",
+                                       isOn: Binding(get: { model.showCursor },
+                                                     set: { model.setShowCursor($0) }))
+                    .help("Show the recorded pointer on the video")
 
-                inspectorToggleRow("Click feedback rings", systemImage: "cursorarrow.click",
-                                   isOn: Binding(get: { model.clickFeedback },
-                                                 set: { model.setClickFeedback($0) }))
-                .help("Show click feedback rings")
-            }
+                    inspectorToggleRow("Highlight clicks (ring)", systemImage: "cursorarrow.click",
+                                       isOn: Binding(get: { model.clickFeedback },
+                                                     set: { model.setClickFeedback($0) }))
+                    .disabled(!model.hasClickData)
+                    .help(model.hasClickData
+                          ? "Show a ring around each recorded click"
+                          : "No clicks were recorded in this clip")
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Appearance").font(.caption).foregroundStyle(.secondary)
-                placeholderSliderRow("Size")
-                placeholderSliderRow("Smoothing")
-                placeholderPickerRow("Click style", options: ["Ring"])
+                    if !model.hasClickData {
+                        inspectorNote("No clicks were recorded in this clip.")
+                    }
+                }
             }
         }
-        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

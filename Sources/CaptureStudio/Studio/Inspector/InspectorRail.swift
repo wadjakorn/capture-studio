@@ -14,7 +14,7 @@ struct InspectorRail: View {
                     // Deselect any live block first — otherwise a selected
                     // shape/zoom/caption/camera block keeps `resolve()` pinned
                     // to its contextual panel and the tab switch is a no-op.
-                    Button { model.deselectAll(); active = tab } label: {
+                    Button { model.setPanVideoMode(false); model.deselectAll(); active = tab } label: {
                         Image(systemName: tab.symbol)
                             .frame(width: 32, height: 32)
                     }

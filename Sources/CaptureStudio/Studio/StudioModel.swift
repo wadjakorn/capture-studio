@@ -30,6 +30,14 @@ final class StudioModel: ObservableObject {
     /// Transient: while true, dragging the preview pans the reframed video
     /// (see CropPanOverlay). Not persisted; reset when the reframe isn't pannable.
     @Published var panVideoMode = false
+
+    func setPanVideoMode(_ on: Bool) {
+        let next = on && cropPannable
+        guard panVideoMode != next else { return }
+        if next && isPickingZoomWindow { isPickingZoomWindow = false }
+        panVideoMode = next
+        if !zoomBlocks.isEmpty { rerenderPausedFrame() }
+    }
     @Published private(set) var exportState: ExportState = .idle
     /// True while an export runs. The editor hard-locks: every mutating control
     /// is disabled and the window refuses to close until the export finishes or
@@ -397,6 +405,25 @@ final class StudioModel: ObservableObject {
     /// fit/template mode). True for any reframe aspect.
     var cropPannable: Bool { hasReframeCanvas }
 
+    /// Whether the current reframe has slack to pan on at least one axis at the
+    /// current `cropZoom` (e.g. 16:9 crop of a 16:9 source at 1.0× has zero
+    /// slack until zoomed in above 1.0×).
+    var cropCanPanNow: Bool {
+        guard cropPannable, sourceSize.width > 0, sourceSize.height > 0,
+              renderSize.width > 0, renderSize.height > 0 else { return false }
+        if cropAspect.isFit {
+            let s0 = min(renderSize.width / sourceSize.width,
+                         renderSize.height / sourceSize.height)
+            let s = s0 / min(max(CGFloat(cropZoom), 0.2), 1.0)
+            return abs(sourceSize.width * s - renderSize.width) > 1
+                || abs(sourceSize.height * s - renderSize.height) > 1
+        }
+        guard let ratio = cropAspect.ratio else { return false }
+        let maxFit = CropMath.maxFitSize(source: sourceSize, ratio: ratio)
+        let size = CGSize(width: maxFit.width * cropZoom, height: maxFit.height * cropZoom)
+        return (sourceSize.width - size.width) > 1 || (sourceSize.height - size.height) > 1
+    }
+
     /// Canvas pixels per source pixel for the current preview placement — fit
     /// placement scale in template mode, crop fill scale otherwise. Drives the
     /// drag-to-pan gesture conversion.
@@ -528,6 +555,26 @@ final class StudioModel: ObservableObject {
     private var ringPixelSize: CGSize = .zero
     var hasCursorData: Bool { !cursorSamples.isEmpty }
     var hasClickData: Bool { !clickSamples.isEmpty }
+    /// Whether the canvas background (black / blur / photo) can appear behind
+    /// the video — true in fit/template layouts, when a framing window is
+    /// active, when a camera-only layout replaces the screen, or when any zoom
+    /// block can pull back below 1× or keep the subject centred past the edge.
+    var showsCanvasBackground: Bool {
+        if cropAspect.isFit || frameEnabled { return true }
+        if hasCameraTrack {
+            let layoutHidesMain = layoutBlocks.isEmpty
+                ? !cameraHomeLayout.showsMainVideo
+                : layoutBlocks.contains { !$0.layout.showsMainVideo }
+            if layoutHidesMain { return true }
+        }
+        guard !zoomBlocks.isEmpty else { return false }
+        let config = autoZoomConfig
+        return zoomBlocks.contains { b in
+            (b.overflow ?? config.defaultOverflow)
+                || (b.scale ?? config.defaultScale) < 1 - 1e-4
+                || (b.auto.map { $0.min < 1 - 1e-4 } ?? false)
+        }
+    }
     /// The Core Image compositor is needed for a styled camera OR for any active
     /// cursor/click overlay (layer instructions can't draw per-frame motion).
     var needsCompositor: Bool {
@@ -1202,7 +1249,7 @@ final class StudioModel: ObservableObject {
         } else {
             frameEditMode = false
         }
-        applyVideoComposition()
+        rerenderPausedFrame()
         saveEdit()
     }
 
@@ -1210,7 +1257,7 @@ final class StudioModel: ObservableObject {
     func resetFrame() {
         frameCenterX = 0.5; frameCenterY = 0.5
         frameWidth = 0.6; frameHeight = 0.6
-        applyVideoComposition()
+        rerenderPausedFrame()
         saveEdit()
     }
 
@@ -1220,7 +1267,7 @@ final class StudioModel: ObservableObject {
         let f = FrameMath.clamped(centerX: x, centerY: y,
                                   width: frameWidth, height: frameHeight)
         frameCenterX = f.centerX; frameCenterY = f.centerY
-        applyVideoComposition()
+        liveRerenderPausedFrame()
     }
 
     /// Live corner-resize of the window during an on-canvas drag (no persist):
@@ -1229,12 +1276,15 @@ final class StudioModel: ObservableObject {
         let f = FrameMath.resized(anchor: anchor, dragged: dragged)
         frameCenterX = f.centerX; frameCenterY = f.centerY
         frameWidth = f.width; frameHeight = f.height
-        applyVideoComposition()
+        liveRerenderPausedFrame()
     }
 
     /// Persist framing geometry; call at gesture end (mirrors the camera
     /// drag/commit split).
-    func commitFrameEdit() { saveEdit() }
+    func commitFrameEdit() {
+        if needsCompositor { rerenderPausedFrame() }
+        saveEdit()
+    }
 
     /// Select a layout block (clears other selections) and park the playhead
     /// inside its span so the preview shows that layout.
@@ -2887,7 +2937,7 @@ final class StudioModel: ObservableObject {
         subtitleSelected = false
     }
 
-    func commitSubtitleEdit() { saveEdit() }
+    func commitSubtitleEdit(coalescing key: String? = nil) { saveEdit(coalescing: key) }
 
     /// Mutate the shared subtitle style live (applies to every cue). Discrete
     /// edits commit immediately; slider drags pass `commit: false` and persist on
@@ -2984,11 +3034,17 @@ final class StudioModel: ObservableObject {
         saveEdit()
     }
 
-    /// Set the home layout (the toolbar layout picker for the empty-timeline /
-    /// before-first-block state).
+    /// Set the home layout (the layout for the empty-timeline state).
     func setHomeLayout(_ layout: CameraLayout) {
+        guard hasCameraTrack else { return }
+        let was = needsCompositor
         cameraHomeLayout = layout
-        applyVideoComposition()
+        if needsCompositor != was {
+            refreshPlayerItemForCanvasChange()
+        } else {
+            applyVideoComposition()
+            if needsCompositor { rerenderPausedFrame() }
+        }
         saveEdit()
     }
 
@@ -3132,7 +3188,7 @@ final class StudioModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.reseekScheduled = false
-            guard self.styleEditing, let player = self.player, !self.isPlaying else { return }
+            guard let player = self.player, !self.isPlaying else { return }
             let cur = player.currentTime().seconds
             self.reseekToggle.toggle()
             let step = (self.reseekToggle ? 1.0 : -1.0) * 0.04   // ~1 frame
@@ -3179,7 +3235,7 @@ final class StudioModel: ObservableObject {
                                               canvas: canvas.width, raw: x)
             cropCenterY = Self.clampFitCenter(drawn: sourceSize.height * s,
                                               canvas: canvas.height, raw: y)
-            applyVideoComposition()
+            liveRerenderPausedFrame()
             return
         }
         guard let ratio = cropAspect.ratio else { return }
@@ -3189,7 +3245,7 @@ final class StudioModel: ObservableObject {
                                        centerX: x, centerY: y)
         cropCenterX = c.x
         cropCenterY = c.y
-        applyVideoComposition()
+        liveRerenderPausedFrame()
     }
 
     /// Valid normalized center on one axis for fit-mode pan, allowing motion on
@@ -3211,6 +3267,7 @@ final class StudioModel: ObservableObject {
 
     /// Persist crop settings; call at gesture end, not per drag tick.
     func commitCropEdit() {
+        if needsCompositor { rerenderPausedFrame() }
         saveEdit()
     }
 
@@ -3227,11 +3284,12 @@ final class StudioModel: ObservableObject {
     /// already on the compositor path when `.blur`, so just recompose.
     func setCanvasBackgroundBlur(_ value: Double) {
         canvasBackgroundBlur = min(max(0, value), 0.2)
-        applyVideoComposition()
+        liveRerenderPausedFrame()
     }
 
     /// Persist the blur value; call at slider-drag end, not per tick.
     func commitCanvasBackgroundBlur() {
+        if needsCompositor { rerenderPausedFrame() }
         saveEdit()
     }
 
@@ -3400,14 +3458,15 @@ final class StudioModel: ObservableObject {
         let placement = screenPlacementRects(canvas: canvas)
         if let fit = placement.fit {
             layout.screenFit = fit
-            layout.background = canvasBackground
-            layout.backgroundBlurRadius = CGFloat(canvasBackgroundBlur) * canvas.width
         }
         // Framing window: mask the main-video group to a static canvas rect.
-        // The configured background fill shows outside the window, so the
-        // background settings apply here too (even outside fit mode).
         if let frame = placement.frame {
             layout.screenFrame = frame
+        }
+        // Background fill shows behind fit/template bars, outside a framing
+        // window, behind camera-only layouts, and whenever zoom pulls below 1×
+        // or overflows the picture edge.
+        if placement.fit != nil || placement.frame != nil || showsCanvasBackground {
             layout.background = canvasBackground
             layout.backgroundBlurRadius = CGFloat(canvasBackgroundBlur) * canvas.width
         }
@@ -3489,8 +3548,9 @@ final class StudioModel: ObservableObject {
         // Auto zoom/pan: pre-build the smoothed track from blocks + cursor
         // samples (cursor data is loaded regardless of the showCursor toggle).
         // Suspended in preview ONLY while the user is picking a window on canvas
-        // so off-frame windows are visible; exports always include the full zoom.
-        if !zoomBlocks.isEmpty && (forExport || !isPickingZoomWindow) {
+        // or panning the base reframe so the un-zoomed crop/fit can be positioned;
+        // exports always include the full zoom.
+        if !zoomBlocks.isEmpty && (forExport || (!isPickingZoomWindow && !panVideoMode)) {
             overlay.autoZoom = AutoZoomTrack.build(blocks: zoomBlocks,
                                                    cursorSamples: cursorSamples,
                                                    sourceSize: sourceSize,

@@ -54,12 +54,9 @@ struct ZoomInspector: View {
                     applyToAllPopover(block)
                 }
             } else {
-                Text(emptyPrompt)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                inspectorEmptyState(emptyPrompt)
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: model.selectedZoomBlockID) { _, _ in
             autoZoomFoundNothing = false
@@ -677,19 +674,15 @@ struct ZoomInspector: View {
     // MARK: - Pieces
 
     private func heading(_ title: String, _ systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        inspectorHeading(title, systemImage)
     }
 
     private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.caption2).foregroundStyle(.tertiary)
-            .fixedSize(horizontal: false, vertical: true)
+        inspectorNote(text)
     }
 
     /// m:ss.
     static func clock(_ t: Double) -> String {
-        let s = Int(max(0, t).rounded(.down))
-        return String(format: "%d:%02d", s / 60, s % 60)
+        inspectorClock(t)
     }
 }

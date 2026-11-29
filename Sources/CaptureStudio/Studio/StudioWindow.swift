@@ -95,6 +95,8 @@ struct StudioView: View {
                 Button("") {
                     if model.isPickingZoomWindow {
                         model.cancelPickingZoomWindow()
+                    } else if model.panVideoMode {
+                        model.setPanVideoMode(false)
                     } else {
                         model.deselectAll()
                     }

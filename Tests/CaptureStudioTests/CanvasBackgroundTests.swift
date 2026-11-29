@@ -47,4 +47,25 @@ struct CanvasBackgroundTests {
         #expect(fill.minY == 0)                 // flush vertically
         #expect(fill.midX == 540)               // centered horizontally
     }
+
+    @MainActor
+    @Test func showsCanvasBackgroundCoversFitFramingOverflowAndZoomOut() {
+        let model = StudioModel(bundleURL: URL(fileURLWithPath: "/tmp/bg-visibility-test.capturestudio"))
+        #expect(!model.showsCanvasBackground)
+
+        // Framing window in Original 16:9 reveals the background.
+        model.setFrameEnabled(true)
+        #expect(model.showsCanvasBackground)
+        model.setFrameEnabled(false)
+        #expect(!model.showsCanvasBackground)
+
+        // Fit/template aspect reveals letterbox bars.
+        model.setCropAspect(.nineBySixteenTemplate)
+        #expect(model.showsCanvasBackground)
+        model.setPanVideoMode(true)
+        #expect(model.panVideoMode)
+        model.setCropAspect(.original)
+        #expect(!model.showsCanvasBackground)
+        #expect(!model.panVideoMode)
+    }
 }
