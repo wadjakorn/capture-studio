@@ -288,18 +288,125 @@ import CoreGraphics
         let before = AutoZoomTrack.sample(at: 3.90, track: track)
         #expect(abs(before.scale - 1.25) < 1e-3)
 
-        // At midpoint of entering transition: scale progress (log-space) and
-        // focus progress move in exact lockstep (no "zoom first, then pan" lag!).
+        // Throughout the entering transition: projective focus progress matches
+        // normalized 1/scale progress so all four visible viewport edges move
+        // strictly monotonically in lockstep (no "zoom first, then pan" lag and
+        // no edge eat-back).
+        let full = CGRect(origin: .zero, size: hd)
+        func visEdges(_ t: Double) -> (l: Double, r: Double, t: Double, b: Double) {
+            let s = AutoZoomTrack.sample(at: t, track: track)
+            let tgt = StudioCompositor.recenterTarget(
+                focus: s.focus, weight: s.weight, scale: s.scale,
+                content: full, region: full, clamp: !s.overflow)
+            return (Double(s.focus.x + (0 - tgt.x) / s.scale),
+                    Double(s.focus.x + (hd.width - tgt.x) / s.scale),
+                    Double(s.focus.y + (0 - tgt.y) / s.scale),
+                    Double(s.focus.y + (hd.height - tgt.y) / s.scale))
+        }
         let start = AutoZoomTrack.sample(at: 4.0, track: track)
         let settled = AutoZoomTrack.sample(at: 5.5, track: track)
         #expect(abs(settled.scale - 2.0) < 1e-3)
         let totalDx = Double(settled.focus.x - start.focus.x)
         #expect(abs(totalDx) > 200)
+        let invStart = 1.0 / Double(start.scale), invEnd = 1.0 / Double(settled.scale)
         for dt in [0.10, 0.20, 0.30, 0.40] {
             let mid = AutoZoomTrack.sample(at: 4.0 + dt, track: track)
             let pPan = Double(mid.focus.x - start.focus.x) / totalDx
-            let pScale = log(Double(mid.scale) / 1.25) / log(2.0 / 1.25)
-            #expect(abs(pPan - pScale) < 0.03)
+            let pInvScale = (1.0 / Double(mid.scale) - invStart) / (invEnd - invStart)
+            #expect(abs(pPan - pInvScale) < 0.01)
+        }
+        // Check strict monotonicity of all four viewport edges across entering & leaving seams.
+        let enterStart = visEdges(4.0), enterEnd = visEdges(5.5)
+        var prev = enterStart
+        for k in 1...90 {
+            let cur = visEdges(4.0 + Double(k) / 60.0)
+            let tol = 0.5
+            if enterEnd.l >= enterStart.l { #expect(cur.l >= prev.l - tol) } else { #expect(cur.l <= prev.l + tol) }
+            if enterEnd.r >= enterStart.r { #expect(cur.r >= prev.r - tol) } else { #expect(cur.r <= prev.r + tol) }
+            if enterEnd.t >= enterStart.t { #expect(cur.t >= prev.t - tol) } else { #expect(cur.t <= prev.t + tol) }
+            if enterEnd.b >= enterStart.b { #expect(cur.b >= prev.b - tol) } else { #expect(cur.b <= prev.b + tol) }
+            prev = cur
+        }
+    }
+
+    @Test func softSeamZoomInFromOneToRightOfCenterHasNoRightEdgeStickOrEatBack() {
+        // Reproduces Recording 11.27.05 at 17.900s: a soft seam inside an auto
+        // follow block transitions from 1.00x (full screen) to 1.15x framed right
+        // of center (visR < sourceWidth). Pan and zoom must run on the same window
+        // and curve with projective progress so the right edge glides smoothly
+        // inward from the very first frame instead of sticking at the right wall
+        // and snapping inward during the tail.
+        let src = CGSize(width: 2560, height: 1662)
+        let full = CGRect(origin: .zero, size: src)
+        let p = CGPoint(x: 1393.6, y: 823.4)
+        let cursor = (0...240).map { i in CursorSample(t: Double(i) * 0.05, p: p, cursor: "arrow") }
+        let b1 = ZoomBlock(begin: 0, end: 6.0, scale: 1.0, mode: .follow, show: .pointer)
+        let b2 = ZoomBlock(begin: 6.0, end: 12.0, scale: 1.15, mode: .follow, show: .pointer)
+        var cfg = AutoZoomConfig()
+        cfg.softSeams = [6.0]
+        cfg.expandedBlockIDs = [b1.id, b2.id]
+        let track = AutoZoomTrack.build(blocks: [b1, b2], cursorSamples: cursor,
+                                        sourceSize: src, config: cfg)
+
+        func visX(_ t: Double) -> (l: Double, r: Double) {
+            let s = AutoZoomTrack.sample(at: t, track: track)
+            let tgt = StudioCompositor.recenterTarget(
+                focus: s.focus, weight: s.weight, scale: s.scale,
+                content: full, region: full, clamp: !s.overflow)
+            return (Double(s.focus.x + (0 - tgt.x) / s.scale),
+                    Double(s.focus.x + (src.width - tgt.x) / s.scale))
+        }
+
+        let start = visX(5.5), end = visX(6.5)
+        #expect(abs(start.l - 0) < 0.5 && abs(start.r - 2560) < 0.5)
+        #expect(end.l > 250 && end.r < 2520)
+
+        var prev = start
+        for i in 1...60 {
+            let t = 5.5 + Double(i) / 60.0
+            let cur = visX(t)
+            // Monotonic edges: left only increases, right only decreases.
+            #expect(cur.l >= prev.l - 0.5)
+            #expect(cur.r <= prev.r + 0.5)
+            // Left and right edges stay in projective lockstep (never stuck at 2560
+            // while left moves halfway across!).
+            let pL = (cur.l - start.l) / (end.l - start.l)
+            let pR = (cur.r - start.r) / (end.r - start.r)
+            #expect(abs(pL - pR) < 0.02)
+            prev = cur
+        }
+    }
+
+    @Test func edgePinnedZoomAndPanNeverEatsInwardMidTransition() {
+        // Right-edge pinned manual zoom 1.0x [0..1920] -> 2.0x [960..1920]:
+        // linear focus + log scale would pull visR inward by ~41 px mid-transition
+        // and slide back out. Projective focus keeps visR pinned at 1920 throughout.
+        let full = CGRect(origin: .zero, size: hd)
+        let cursor = cursorAt(CGPoint(x: 960, y: 540))
+        let b1 = ZoomBlock(begin: 0, end: 4.0, scale: 1.0, mode: .manual, focusX: 0.5, focusY: 0.5)
+        let b2 = ZoomBlock(begin: 4.0, end: 8.0, scale: 2.0, mode: .manual, focusX: 0.75, focusY: 0.5)
+        let track = AutoZoomTrack.build(blocks: [b1, b2], cursorSamples: cursor,
+                                        sourceSize: hd, config: AutoZoomConfig())
+        for i in 0...120 {
+            let t = 3.0 + Double(i) / 60.0
+            let s = AutoZoomTrack.sample(at: t, track: track)
+            let tgt = StudioCompositor.recenterTarget(
+                focus: s.focus, weight: s.weight, scale: s.scale,
+                content: full, region: full, clamp: !s.overflow)
+            let visR = Double(s.focus.x + (hd.width - tgt.x) / s.scale)
+            #expect(abs(visR - Double(hd.width)) < 1.0)
+        }
+    }
+
+    @Test func projectiveProgressProperties() {
+        #expect(ZoomShotPlanner.projectiveProgress(0, scaleRatio: 2.0) == 0)
+        #expect(ZoomShotPlanner.projectiveProgress(1, scaleRatio: 2.0) == 1)
+        #expect(abs(ZoomShotPlanner.projectiveProgress(0.37, scaleRatio: 1.0) - 0.37) < 1e-12)
+        // Zoom-out is the exact time reversal of zoom-in.
+        for u in [0.1, 0.25, 0.5, 0.75, 0.9] {
+            let zIn = ZoomShotPlanner.projectiveProgress(u, scaleRatio: 2.0)
+            let zOut = ZoomShotPlanner.projectiveProgress(1 - u, scaleRatio: 0.5)
+            #expect(abs(zIn + zOut - 1.0) < 1e-12)
         }
     }
 }

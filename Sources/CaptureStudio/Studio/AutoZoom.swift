@@ -530,15 +530,40 @@ enum AutoZoomTrack {
             guard abs(a - b) > 1e-9 else { continue }
             if isSoftSeam(bT) {
                 let ramp = rampFor(run[k + 1].sensitivity ?? config.defaultSensitivity)
-                let blend = min(max(0.4, ramp * 1.5 * abs(log2(b / a))),
-                                softStretch(k, -1) / 2, softStretch(k + 1, 1) / 2)
-                guard blend > 1e-9 else { continue }
-                let from = b < a ? bT - blend : bT
-                scaleBlends.append(ScaleBlend(from: from, to: from + blend, a: a, b: b, useEase: false))
+                if let idx = seamMove[k], planned[idx].move.d > 1e-9 {
+                    // Sync pan and zoom onto one shared window with `ZoomShotPlanner.ease`
+                    // and projective focus progress so all four visible viewport edges
+                    // glide monotonically together (no edge wall-stick or tail eat-back).
+                    let m = planned[idx].move
+                    let softDur = max(0.4, ramp * 1.9 * abs(log2(b / a)))
+                    let maxHalf = min(softStretch(k, -1) / 2, softStretch(k + 1, 1) / 2)
+                    let half = min(max(m.d, softDur) / 2, maxHalf)
+                    let fb = followBounds(k + 1)
+                    var lo = max(m.t - half, fb.lo)
+                    var hi = min(m.t + half, fb.hi)
+                    for tau in breaks {
+                        if tau > lo + 1e-9 && tau < m.t { lo = max(lo, tau) }
+                        if tau > m.t && tau < hi - 1e-9 { hi = min(hi, tau) }
+                    }
+                    guard hi > lo + 1e-9 else { continue }
+                    planned[idx].move.t = (lo + hi) / 2
+                    planned[idx].move.d = hi - lo
+                    planned[idx].move.scaleRatio = b / a
+                    scaleBlends.append(ScaleBlend(from: lo, to: hi, a: a, b: b,
+                                                  useEase: true, moveIndex: idx))
+                } else {
+                    let blend = min(max(0.4, ramp * 1.5 * abs(log2(b / a))),
+                                    softStretch(k, -1) / 2, softStretch(k + 1, 1) / 2)
+                    guard blend > 1e-9 else { continue }
+                    let from = b < a ? bT - blend : bT
+                    scaleBlends.append(ScaleBlend(from: from, to: from + blend, a: a, b: b,
+                                                  useEase: false, moveIndex: nil))
+                }
             } else if let idx = seamMove[k], planned[idx].move.d > 1e-9 {
                 let m = planned[idx].move
+                planned[idx].move.scaleRatio = b / a
                 scaleBlends.append(ScaleBlend(from: m.t - m.d / 2, to: m.t + m.d / 2,
-                                              a: a, b: b, useEase: true))
+                                              a: a, b: b, useEase: true, moveIndex: idx))
             } else {
                 // Scale-only seam (no pan move): smooth log-space ease over the ramp.
                 let ramp = rampFor(run[k + 1].sensitivity ?? config.defaultSensitivity)
@@ -547,15 +572,23 @@ enum AutoZoomTrack {
                 let blend = min(ramp, prevLen, nextLen)
                 guard blend > 1e-9 else { continue }
                 scaleBlends.append(ScaleBlend(from: bT - blend / 2, to: bT + blend / 2,
-                                              a: a, b: b, useEase: true))
+                                              a: a, b: b, useEase: true, moveIndex: nil))
             }
         }
-        // Prevent any adjacent scale blends from overlapping.
+        // Prevent any adjacent scale blends from overlapping, keeping paired
+        // seam moves in lockstep with any trimmed blend window.
         if scaleBlends.count > 1 {
             for idx in 0..<(scaleBlends.count - 1) where scaleBlends[idx].to > scaleBlends[idx + 1].from {
                 let mid = (scaleBlends[idx].to + scaleBlends[idx + 1].from) / 2
                 scaleBlends[idx].to = mid
                 scaleBlends[idx + 1].from = mid
+            }
+            for bl in scaleBlends {
+                if let moveIdx = bl.moveIndex {
+                    let d = max(0, bl.to - bl.from)
+                    planned[moveIdx].move.t = (bl.from + bl.to) / 2
+                    planned[moveIdx].move.d = d
+                }
             }
         }
 
@@ -698,6 +731,7 @@ enum AutoZoomTrack {
         var a: Double
         var b: Double
         var useEase: Bool
+        var moveIndex: Int?
     }
 
     /// The zoom target at `t`: the current block's target, smoothly eased in log
@@ -706,7 +740,7 @@ enum AutoZoomTrack {
     private static func blendedTarget(_ t: Double, run: [ZoomBlock],
                                       blends: [ScaleBlend],
                                       config: AutoZoomConfig) -> Double {
-        for bl in blends where bl.to > bl.from + 1e-9 && t > bl.from && t < bl.to {
+        for bl in blends where bl.to > bl.from + 1e-9 && t >= bl.from - 1e-9 && t <= bl.to + 1e-9 {
             let d = bl.to - bl.from
             let mid = (bl.from + bl.to) / 2
             let u = bl.useEase

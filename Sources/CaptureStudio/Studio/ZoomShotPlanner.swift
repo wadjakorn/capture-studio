@@ -38,6 +38,12 @@ struct ZoomMove: Equatable {
     var dy: Double
     /// Dipped scale ÷ held scale, in (0, 1]; 1 = no dip.
     var dipRatio: Double = 1
+    /// Paired scale ratio (`targetScale / startScale`) when this move runs in
+    /// lockstep with a log-space scale blend. Values != 1 map progress through
+    /// `ZoomShotPlanner.projectiveProgress(_:scaleRatio:)` so every visible
+    /// viewport edge moves strictly monotonically with zero clamp-stick or
+    /// reversal.
+    var scaleRatio: Double = 1
 }
 
 /// Pure offline camera planning for auto-zoom follow blocks: split a cursor path
@@ -480,7 +486,21 @@ enum ZoomShotPlanner {
 
     /// Progress of `move` at `t`, 0…1.
     static func progress(_ move: ZoomMove, at t: Double) -> Double {
-        move.d > 0 ? ease((t - move.t) / move.d) : (t >= move.t ? 1 : 0)
+        let u = move.d > 0 ? ease((t - move.t) / move.d) : (t >= move.t ? 1 : 0)
+        return projectiveProgress(u, scaleRatio: move.scaleRatio)
+    }
+
+    /// Map normalized ease progress `u ∈ [0, 1]` to the projective fraction
+    /// `(1/s(u) - 1/s0) / (1/s1 - 1/s0) = (r^(-u) - 1) / (r^(-1) - 1)` for a
+    /// log-space scale transition `s(u) = s0 * r^u`. Keeping focus on this curve
+    /// makes all four visible viewport edges linear in `p(u)` (strictly monotonic,
+    /// constant screen-space pan/zoom velocity ratio, never hitting a cover-clamp
+    /// wall mid-transition). Reduces smoothly to `u` as `r → 1`.
+    static func projectiveProgress(_ u: Double, scaleRatio r: Double) -> Double {
+        guard u > 0 else { return 0 }
+        guard u < 1 else { return 1 }
+        guard r > 0, abs(r - 1) > 1e-6 else { return u }
+        return (pow(r, -u) - 1) / (pow(r, -1) - 1)
     }
 
     /// The focus path: `origin` plus every move's contribution at `t`.
