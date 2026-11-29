@@ -556,6 +556,67 @@ import CoreGraphics
         #expect(typing[0].scale == 2.3)         // what the auto pieces around it take
     }
 
+    @Test func adaptiveAutoZoomStartsAtOneWithoutWindowAndCoversAppWindowPerBlock() {
+        var cfg = config
+        cfg.adaptAutoMinToWindow = true
+        // Three separate blocks in one recording:
+        // 1) t=2s: desktop click (no app window) -> starts at 1.0x
+        // 2) t=12s: large app window (1200x700 -> cover 1.30x) -> starts at 1.30x (not 1.5x!)
+        // 3) t=22s: small dialog (600x400 -> cover 2.30x) -> starts at 2.30x
+        let largeWin = CGRect(x: 100, y: 100, width: 1200, height: 700)
+        let windows = [
+            WindowSpan(begin: 10, end: 16, rect: largeWin, id: 1),
+            WindowSpan(begin: 20, end: 26, rect: dialog, id: 2)
+        ]
+        let activity = ZoomActivity(clicks: [
+            ClickSample(t: 2, p: CGPoint(x: 200, y: 200)),
+            ClickSample(t: 12, p: CGPoint(x: 500, y: 400)),
+            ClickSample(t: 22, p: CGPoint(x: 800, y: 450))
+        ])
+        let blocks = AutoZoomSuggester.suggest(
+            activity: activity, cursorSamples: [], span: 0...30, sourceSize: hd, cuts: [],
+            config: cfg, windows: windows)
+        #expect(blocks.count == 3)
+        // Block 1: no app window -> 1.0x min and 1.0x fallback scale.
+        #expect(blocks[0].auto?.min == 1.0)
+        #expect(blocks[0].scale == 1.0)
+        // Block 2: large window -> cover scale 1.30x (below legacy 1.5x floor).
+        let expectedLarge = ZoomAutoScaler.fitScale(subject: largeWin, view: hd, min: 1.0, max: 3.0)
+        #expect(expectedLarge == 1.3)
+        #expect(blocks[1].auto?.min == expectedLarge)
+        #expect(blocks[1].scale == expectedLarge)
+        // Block 3: small dialog -> cover scale 2.30x.
+        #expect(blocks[2].auto?.min == 2.3)
+        #expect(blocks[2].scale == 2.3)
+
+        // Expanded scales match: 1.0x on desktop, 1.30x on large window, 2.30x on dialog.
+        let expanded = expand(blocks, windows: windows)
+        #expect(expanded.blocks.map { $0.scale } == [1.0, 1.3, 2.3])
+
+        // Desktop click + dialog click inside one run starts at 1.0x so desktop stays 1.0x
+        // while the dialog stretch still zooms in to 2.3x.
+        let mixedActivity = ZoomActivity(clicks: [
+            ClickSample(t: 2, p: CGPoint(x: 100, y: 100)),
+            ClickSample(t: 4, p: CGPoint(x: 800, y: 450))
+        ])
+        let mixedBlocks = AutoZoomSuggester.suggest(
+            activity: mixedActivity, cursorSamples: [], span: 0...10, sourceSize: hd, cuts: [],
+            config: cfg, windows: [WindowSpan(begin: 3.5, end: 8, rect: dialog, id: 2)])
+        #expect(mixedBlocks.count == 1)
+        #expect(mixedBlocks[0].auto?.min == 1.0)
+        #expect(mixedBlocks[0].scale == 1.0)
+
+        // Typing inside a large window covers that window at 1.30x (not forced up to 1.5x).
+        let typingActivity = ZoomActivity(
+            clicks: [ClickSample(t: 11, p: CGPoint(x: 500, y: 400))],
+            typing: [TimeSpan(begin: 11.5, end: 14.5)])
+        let typingBlocks = AutoZoomSuggester.suggest(
+            activity: typingActivity, cursorSamples: [], span: 0...20, sourceSize: hd, cuts: [],
+            config: cfg, windows: [WindowSpan(begin: 10, end: 18, rect: largeWin, id: 1)])
+        let manual = typingBlocks.first { $0.mode == .manual }
+        #expect(manual?.scale == 1.3)
+    }
+
     @Test func onlyThisBlockRespectsHowTheBlockWasSet() {
         let generated = [ZoomBlock(begin: 2, end: 6, scale: 2.5, auto: ZoomAutoScale(), show: .auto)]
         func merged(_ old: ZoomBlock) -> ZoomBlock {

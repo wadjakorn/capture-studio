@@ -1307,23 +1307,39 @@ final class StudioModel: ObservableObject {
         setZoomBlocks(added.blocks, select: added.id)
     }
 
-    /// Make the selected block's follow sensitivity and overflow the project's
-    /// setting: copied onto every zoom block and kept as the default for blocks
-    /// added later (by hand or by "Auto zoom"). One undo step.
-    func applySelectedZoomFollowSettingsToAll() {
-        guard let id = selectedZoomBlockID,
+    /// Copy the selected `fields` from the selected zoom block onto every zoom
+    /// block and update the matching project defaults for blocks added later
+    /// (by hand or by "Auto zoom"). One undo step.
+    func applySelectedZoomFollowSettingsToAll(fields: ZoomApplyFields = .allFollowSettings) {
+        guard !fields.isEmpty,
+              let id = selectedZoomBlockID,
               let src = zoomBlocks.first(where: { $0.id == id }) else { return }
         let config = autoZoomConfig
-        zoomDefaultSensitivity = src.sensitivity ?? config.defaultSensitivity
-        if !ZoomTimeline.holdsWindow(src) {
+        if fields.contains(.motion) {
+            zoomDefaultSensitivity = src.sensitivity ?? config.defaultSensitivity
+        }
+        if fields.contains(.edge), !ZoomTimeline.holdsWindow(src) {
             zoomDefaultOverflow = src.overflow ?? config.defaultOverflow
         }
-        if (src.mode ?? .follow) == .follow {
+        let srcFollow = (src.mode ?? .follow) == .follow
+        if fields.contains(.show), srcFollow {
             zoomDefaultShow = src.effectiveShow
-            zoomDefaultOneLevel = src.auto == nil
-            if let auto = src.auto { zoomDefaultAuto = auto }
         }
-        setZoomBlocks(ZoomTimeline.applyingFollowSettings(of: id, toAll: zoomBlocks), select: id)
+        if fields.contains(.zoom) || fields.contains(.scale) {
+            if srcFollow {
+                zoomDefaultOneLevel = src.auto == nil
+                if let auto = src.auto, !fields.contains(.scale) {
+                    zoomDefaultAuto = auto
+                } else if src.auto == nil {
+                    zoomDefaultAuto = nil
+                }
+            } else if fields.contains(.scale) {
+                zoomDefaultOneLevel = true
+                zoomDefaultAuto = nil
+            }
+        }
+        setZoomBlocks(ZoomTimeline.applyingFollowSettings(of: id, toAll: zoomBlocks, fields: fields),
+                      select: id)
     }
 
     /// What this clip holds about key presses — why Auto zoom can or cannot
@@ -1509,11 +1525,15 @@ final class StudioModel: ObservableObject {
         let canFit = hasWindowData || hasSceneWindowData || hasContentAnalysis
         suggest.auto = zoomDefaultOneLevel == true || !canFit
             ? nil : (zoomDefaultAuto ?? ZoomAutoScale())
+        suggest.adaptAutoMinToWindow = suggest.auto != nil && zoomDefaultAuto == nil
         suggest.show = zoomDefaultShow ?? .auto
         if case .block(let id) = scope, let b = zoomBlocks.first(where: { $0.id == id }) {
             // Its own fixed scale is kept, so frame typing for that scale.
             if b.auto == nil { suggest.fixedScale = b.scale }
-            if let auto = b.auto { suggest.auto = auto }
+            if let auto = b.auto {
+                suggest.auto = auto
+                suggest.adaptAutoMinToWindow = false
+            }
         }
         let generated = AutoZoomSuggester.suggest(
             activity: zoomActivity, cursorSamples: cursorSamples, span: span,
@@ -1847,8 +1867,24 @@ final class StudioModel: ObservableObject {
         // What it shows was implied by the zoom kind until now: pin it.
         zoomBlocks[i].show = b.effectiveShow
         if on {
-            let start = zoomDefaultAuto ?? ZoomAutoScale()
-            let level = max(ZoomBlock.minScale, b.scale ?? autoZoomConfig.defaultScale)
+            let start: ZoomAutoScale
+            if let def = zoomDefaultAuto {
+                start = def
+            } else {
+                let view = zoomTrackConfig(canvas: previewCanvasSize).viewSize ?? sourceSize
+                let clicksInSpan: [(t: Double, hasWindow: Bool)] = zoomActivity.clicks
+                    .filter { $0.t >= b.begin - 1e-9 && $0.t <= b.end + 1e-9 }
+                    .map { c in
+                        let hit = WindowHints.window(at: c.t, in: zoomWindows)?.contains(c.p) ?? false
+                        return (c.t, hit)
+                    }
+                let coverMin = AutoZoomSuggester.windowCoverMin(
+                    for: b.begin...b.end, windows: zoomWindows, clicks: clicksInSpan,
+                    viewSize: view, maxScale: ZoomAutoScale.defaultMax)
+                start = ZoomAutoScale(min: coverMin, max: max(ZoomAutoScale.defaultMax, coverMin))
+                if zoomBlocks[i].scale == nil { zoomBlocks[i].scale = coverMin }
+            }
+            let level = max(ZoomBlock.minScale, zoomBlocks[i].scale ?? autoZoomConfig.defaultScale)
             zoomBlocks[i].auto = ZoomAutoScale(min: min(start.min, level),
                                                max: max(start.max, level),
                                                fitReveals: start.fitReveals,

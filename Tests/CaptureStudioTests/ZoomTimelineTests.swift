@@ -126,4 +126,58 @@ import Foundation
         // Unknown id: unchanged.
         #expect(ZoomTimeline.applyingFollowSettings(of: UUID(), toAll: [a, b, c]) == [a, b, c])
     }
+
+    @Test func applyingFollowSettingsRespectsSelectedFields() {
+        let rangeA = ZoomAutoScale(min: 1.1, max: 2.5, fitReveals: false, fitAppearances: true)
+        let rangeB = ZoomAutoScale(min: 1.5, max: 3.0, fitReveals: true, fitAppearances: false)
+        let a = ZoomBlock(begin: 0, end: 3, scale: 1.6, sensitivity: 0.2, overflow: true,
+                          auto: rangeA, show: .pointer, windowID: 10)
+        let b = ZoomBlock(begin: 4, end: 7, scale: 2.2, sensitivity: 0.8, overflow: false,
+                          auto: rangeB, show: .both, windowID: 20)
+        let m = ZoomBlock(begin: 8, end: 10, scale: 1.8, sensitivity: 0.9, overflow: false,
+                          mode: .manual, focusX: 0.3, focusY: 0.4)
+
+        // Show only: updates follow blocks' `show`, leaves range/scale/motion/edge/windowIDs intact.
+        let showOnly = ZoomTimeline.applyingFollowSettings(of: a.id, toAll: [a, b, m], fields: [.show])
+        #expect(showOnly[1].show == .pointer)
+        #expect(showOnly[1].auto == rangeB)
+        #expect(showOnly[1].scale == 2.2)
+        #expect(showOnly[1].sensitivity == 0.8)
+        #expect(showOnly[1].overflow == false)
+        #expect(showOnly[1].windowIDs == [20])
+        #expect(showOnly[2] == m)
+
+        // Zoom range only: updates follow blocks' `auto`, leaves `show`/motion/edge/scale intact.
+        let zoomOnly = ZoomTimeline.applyingFollowSettings(of: a.id, toAll: [a, b, m], fields: [.zoom])
+        #expect(zoomOnly[1].auto == rangeA)
+        #expect(zoomOnly[1].show == .both)
+        #expect(zoomOnly[1].sensitivity == 0.8)
+        #expect(zoomOnly[1].overflow == false)
+        #expect(zoomOnly[2].scale == 1.8)
+
+        // Fixed scale (`[.zoom, .scale]`) from a one-level block sets scale everywhere
+        // and turns follow blocks into one-level without touching show/motion/edge.
+        let fixedSrc = ZoomBlock(begin: 0, end: 3, scale: 1.4, sensitivity: 0.1, overflow: true,
+                                 auto: nil, show: .pointer)
+        let scaleOnly = ZoomTimeline.applyingFollowSettings(of: fixedSrc.id, toAll: [fixedSrc, b, m],
+                                                            fields: [.zoom, .scale])
+        #expect(scaleOnly[1].scale == 1.4 && scaleOnly[1].auto == nil)
+        #expect(scaleOnly[1].show == .both && scaleOnly[1].sensitivity == 0.8)
+        #expect(scaleOnly[2].scale == 1.4 && scaleOnly[2].sensitivity == 0.9)
+
+        // Motion only: updates sensitivity on every block (including manual), nothing else.
+        let motionOnly = ZoomTimeline.applyingFollowSettings(of: a.id, toAll: [a, b, m], fields: [.motion])
+        #expect(motionOnly.map(\.sensitivity) == [0.2, 0.2, 0.2])
+        #expect(motionOnly[1].show == .both && motionOnly[1].auto == rangeB && motionOnly[1].overflow == false)
+
+        // Edge only: updates overflow when source does not hold a window; skips when it does.
+        let edgeOnly = ZoomTimeline.applyingFollowSettings(of: a.id, toAll: [a, b, m], fields: [.edge])
+        #expect(edgeOnly.map(\.overflow) == [true, true, true])
+        #expect(edgeOnly[1].sensitivity == 0.8 && edgeOnly[1].show == .both)
+        let heldEdge = ZoomTimeline.applyingFollowSettings(of: b.id, toAll: [a, b, m], fields: [.edge])
+        #expect(heldEdge[0].overflow == true) // b holds window (.both), so edge is not spread
+
+        // Empty selection is a no-op.
+        #expect(ZoomTimeline.applyingFollowSettings(of: a.id, toAll: [a, b, m], fields: []) == [a, b, m])
+    }
 }

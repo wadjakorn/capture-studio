@@ -93,25 +93,38 @@ enum ZoomTimeline {
         return (sortedByBegin(blocks + [block]), block.id)
     }
 
-    /// Copy one block's follow sensitivity, overflow and auto-scale settings onto
-    /// every block (overrides included, so nil — "use the default" / "fixed
-    /// scale" — is copied too). Scale, mode, manual targets, and picked
-    /// `windowID` are per-block framing and stay untouched. No-op when `id` is
-    /// not in `blocks`.
-    static func applyingFollowSettings(of id: UUID, toAll blocks: [ZoomBlock]) -> [ZoomBlock] {
-        guard let src = blocks.first(where: { $0.id == id }) else { return blocks }
+    /// Copy the chosen `fields` from one block onto every block (overrides
+    /// included, so nil — "use the default" / "fixed scale" — is copied too).
+    /// Mode, manual targets, and picked `windowIDs` are per-block framing and
+    /// stay untouched. No-op when `id` is not in `blocks` or `fields` is empty.
+    static func applyingFollowSettings(of id: UUID, toAll blocks: [ZoomBlock],
+                                       fields: ZoomApplyFields = .allFollowSettings) -> [ZoomBlock] {
+        guard !fields.isEmpty,
+              let src = blocks.first(where: { $0.id == id }) else { return blocks }
         let holdsWindow = holdsWindow(src)
+        let srcFollow = (src.mode ?? .follow) == .follow
         return blocks.map { b in
             var c = b
-            c.sensitivity = src.sensitivity
+            let dstFollow = (b.mode ?? .follow) == .follow
+            if fields.contains(.motion) {
+                c.sensitivity = src.sensitivity
+            }
             // A block that holds a window stops at the edge whatever its own
             // edge setting says: that hidden setting is not one to spread.
-            if !holdsWindow { c.overflow = src.overflow }
-            // Auto scale is a follow setting: taken from a follow block, given
-            // to follow blocks.
-            if (src.mode ?? .follow) == .follow, (b.mode ?? .follow) == .follow {
-                c.auto = src.auto
+            if fields.contains(.edge), !holdsWindow {
+                c.overflow = src.overflow
+            }
+            if fields.contains(.show), srcFollow, dstFollow {
                 c.show = src.effectiveShow
+            }
+            if fields.contains(.zoom), srcFollow, dstFollow {
+                c.auto = src.auto
+            }
+            if fields.contains(.scale) {
+                c.scale = src.scale
+                if src.auto == nil, dstFollow {
+                    c.auto = nil
+                }
             }
             return c
         }
@@ -135,4 +148,24 @@ enum ZoomTimeline {
         if let end { c.end = end }
         return c
     }
+}
+
+/// Which settings of one zoom block to copy onto every block when applying
+/// across the timeline ("Apply to all blocks…"). Picked `windowIDs` and manual
+/// focus coordinates are always per-block and never copied.
+struct ZoomApplyFields: OptionSet, Equatable {
+    let rawValue: Int
+    /// What follow blocks frame (`ZoomBlock.show`: auto / pointer / window / both).
+    static let show = ZoomApplyFields(rawValue: 1 << 0)
+    /// Follow zoom mode/range (`ZoomBlock.auto`: range min–max + fit toggles, or nil for one level).
+    static let zoom = ZoomApplyFields(rawValue: 1 << 1)
+    /// Motion responsiveness (`ZoomBlock.sensitivity`).
+    static let motion = ZoomApplyFields(rawValue: 1 << 2)
+    /// Edge behaviour (`ZoomBlock.overflow`, skipped when the source holds a window).
+    static let edge = ZoomApplyFields(rawValue: 1 << 3)
+    /// Fixed zoom level (`ZoomBlock.scale`, and clears `auto` on follow blocks when source is one-level).
+    static let scale = ZoomApplyFields(rawValue: 1 << 4)
+
+    /// Default set matching the original all-settings follow spread (leaves fixed `scale` per block).
+    static let allFollowSettings: ZoomApplyFields = [.show, .zoom, .motion, .edge]
 }

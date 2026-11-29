@@ -15,6 +15,12 @@ struct ZoomInspector: View {
     @State private var autoZoomFoundNothing = false
     /// The zoom blocks changed while the video was analysed; nothing was replaced.
     @State private var autoZoomSkipped = false
+    /// Popover choosing which settings to copy to all blocks.
+    @State private var showApplyAllPopover = false
+    @State private var applyShow = true
+    @State private var applyZoom = true
+    @State private var applyMotion = true
+    @State private var applyEdge = true
 
     private typealias Choice = StudioModel.ZoomShowChoice
 
@@ -40,15 +46,13 @@ struct ZoomInspector: View {
                 motionSection
                 edgeSection
                 Divider()
-                Button { model.applySelectedZoomFollowSettingsToAll() } label: {
-                    Label(model.selectedZoomShowChoice == .spot
-                          ? "Use motion & edge settings for all blocks"
-                          : "Use these settings for all blocks",
-                          systemImage: "square.on.square")
+                Button { showApplyAllPopover = true } label: {
+                    Label("Apply to all blocks…", systemImage: "square.on.square")
                 }
-                .help(model.selectedZoomShowChoice == .spot
-                      ? "Give every zoom block this one's motion and edge settings — also blocks added later and by Auto zoom."
-                      : "Give every zoom block what this one shows, its zoom range, motion and edge settings — also blocks added later and by Auto zoom. Each block keeps its own zoom level.")
+                .help("Choose which settings from this block to copy to every zoom block.")
+                .popover(isPresented: $showApplyAllPopover, arrowEdge: .bottom) {
+                    applyToAllPopover(block)
+                }
             } else {
                 Text(emptyPrompt)
                     .font(.callout).foregroundStyle(.secondary)
@@ -565,6 +569,109 @@ struct ZoomInspector: View {
                 note("The picture never shows past its own edge.")
             }
         }
+    }
+
+    // MARK: - Apply to all blocks popover
+
+    private func selectedApplyFields(for block: ZoomBlock) -> ZoomApplyFields {
+        let spot = model.selectedZoomShowChoice == .spot
+        let held = model.selectedZoomHoldsWindow
+        var fields: ZoomApplyFields = []
+        if !spot, applyShow { fields.insert(.show) }
+        if applyZoom {
+            if !spot, block.auto != nil {
+                fields.insert(.zoom)
+            } else {
+                fields.insert([.zoom, .scale])
+            }
+        }
+        if applyMotion { fields.insert(.motion) }
+        if !held, applyEdge { fields.insert(.edge) }
+        return fields
+    }
+
+    private func applyToAllPopover(_ block: ZoomBlock) -> some View {
+        let choice = model.selectedZoomShowChoice
+        let spot = choice == .spot
+        let held = model.selectedZoomHoldsWindow
+        let ranged = !spot && block.auto != nil
+        let zoomDetail: String = {
+            if ranged, let auto = block.auto {
+                return "\(Self.formatScale(auto.min)) – \(Self.formatScale(auto.max))"
+            }
+            return "\(Self.formatScale(model.selectedZoomScale)) (one level)"
+        }()
+        let fields = selectedApplyFields(for: block)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Apply to all blocks")
+                    .font(.headline)
+                Spacer()
+                Button("All") {
+                    applyShow = true; applyZoom = true; applyMotion = true; applyEdge = true
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.mini)
+                Button("None") {
+                    applyShow = false; applyZoom = false; applyMotion = false; applyEdge = false
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.mini)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                if !spot {
+                    applyOptionRow("Show", detail: Self.title(choice), isOn: $applyShow)
+                }
+                applyOptionRow("Zoom", detail: zoomDetail, isOn: $applyZoom)
+                applyOptionRow("Motion", detail: Self.motionLabel(model.selectedZoomSensitivity),
+                               isOn: $applyMotion)
+                if !held {
+                    applyOptionRow("Edge",
+                                   detail: model.selectedZoomOverflow ? "Keep centred" : "Stop at the edge",
+                                   isOn: $applyEdge)
+                }
+            }
+            Text(!spot && applyShow && (choice == .window || choice == .both)
+                 ? "Updates matching defaults for new blocks. Picked windows stay per block."
+                 : "Also updates matching defaults for new blocks.")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { showApplyAllPopover = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    model.applySelectedZoomFollowSettingsToAll(fields: fields)
+                    showApplyAllPopover = false
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(fields.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 270)
+    }
+
+    private func applyOptionRow(_ title: String, detail: String,
+                                isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 6) {
+                Text(title)
+                Spacer(minLength: 4)
+                Text(detail)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
+    private static func motionLabel(_ s: Double) -> String {
+        if s < 0.33 { return "Calm" }
+        if s > 0.67 { return "Snappy" }
+        return "Balanced"
     }
 
     // MARK: - Pieces

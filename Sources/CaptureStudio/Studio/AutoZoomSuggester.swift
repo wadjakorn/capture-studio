@@ -40,6 +40,11 @@ struct AutoZoomSuggestConfig {
     var fixedScale: Double? = nil
     /// Zoom range for the generated follow blocks. nil = one level.
     var auto: ZoomAutoScale? = nil
+    /// When true (and `auto != nil`), each generated follow block starts its
+    /// `auto.min` at `1.0×` if there is no app window to focus (or clicks occur
+    /// outside any app window), or at the cover scale of the focused app
+    /// window(s) in that block — so blocks no longer share one hardcoded min.
+    var adaptAutoMinToWindow = false
     /// What the generated follow blocks show. nil = leave it unset.
     var show: ZoomShow? = nil
 
@@ -354,8 +359,9 @@ enum AutoZoomSuggester {
             guard let auto = config.auto, config.fixedScale == nil,
                   let window = item.holdWindow, let view = config.viewSize,
                   window.width > 0, window.height > 0 else { return run }
+            let lo = config.adaptAutoMinToWindow ? 1.0 : auto.min
             return ZoomAutoScaler.fitScale(subject: window, view: view,
-                                           min: auto.min, max: auto.max) ?? run
+                                           min: lo, max: auto.max) ?? run
         }
         func emit(_ begin: Double, _ end: Double, hold: CGPoint?, scale: Double?, made: ZoomMade) {
             // Back to master time, clamped into the requested span.
@@ -366,6 +372,22 @@ enum AutoZoomSuggester {
                 blocks.append(ZoomBlock(begin: b, end: e, scale: scale, mode: .manual,
                                         focusX: Double(hold.x), focusY: Double(hold.y),
                                         made: made))
+            } else if config.adaptAutoMinToWindow, let baseAuto = config.auto {
+                let view = config.viewSize ?? sourceSize
+                let clicksInSpan: [(t: Double, hasWindow: Bool)] = activity.clicks
+                    .filter { $0.t >= b - 1e-9 && $0.t <= e + 1e-9 }
+                    .map { c in
+                        let hit = WindowHints.window(at: c.t, in: windows)?.contains(c.p) ?? false
+                        return (c.t, hit)
+                    }
+                let coverMin = Self.windowCoverMin(for: b...e, windows: windows,
+                                                   clicks: clicksInSpan, viewSize: view,
+                                                   maxScale: baseAuto.max)
+                let blockAuto = ZoomAutoScale(min: coverMin, max: max(baseAuto.max, coverMin),
+                                              fitReveals: baseAuto.fitReveals,
+                                              fitAppearances: baseAuto.fitAppearances)
+                blocks.append(ZoomBlock(begin: b, end: e, scale: coverMin, auto: blockAuto,
+                                        show: config.show, made: made))
             } else {
                 blocks.append(ZoomBlock(begin: b, end: e, scale: scale, auto: config.auto,
                                         show: config.show, made: made))
@@ -397,6 +419,46 @@ enum AutoZoomSuggester {
             for p in pieces { emit(p.0, p.1, hold: p.2, scale: p.3, made: run.made) }
         }
         return blocks
+    }
+
+    /// Starting minimum zoom for an auto-ranged block spanning `span` (master
+    /// time): `1.0×` when there is no app window to focus (or when clicks occur
+    /// outside any app window in `span`), otherwise the minimum cover scale across
+    /// the focused app window(s) in `span`, clamped to `1.0...maxScale`.
+    static func windowCoverMin(for span: ClosedRange<Double>, windows: [WindowSpan],
+                               clicks: [(t: Double, hasWindow: Bool)] = [],
+                               viewSize: CGSize, maxScale: Double) -> Double {
+        let hi = max(maxScale, 1.0)
+        let overlapping = windows.filter {
+            $0.end > span.lowerBound + 1e-9 && $0.begin < span.upperBound - 1e-9
+                && $0.rect.width > 0 && $0.rect.height > 0
+        }
+        guard !overlapping.isEmpty else { return 1.0 }
+        // Clicks outside any app window (e.g. desktop / menu bar) start from 1.0×
+        // so desktop stretches stay unzoomed while window stretches still zoom in.
+        if clicks.contains(where: { !$0.hasWindow }) { return 1.0 }
+
+        var durations: [Int: Double] = [:]
+        var order: [Int] = []
+        for w in overlapping {
+            let dur = min(w.end, span.upperBound) - max(w.begin, span.lowerBound)
+            if durations[w.id] == nil { order.append(w.id) }
+            durations[w.id, default: 0] += max(0, dur)
+        }
+        let homeID = order.max { (durations[$0] ?? 0) < (durations[$1] ?? 0) - 1e-9 }
+        var focusedIDs: Set<Int> = homeID.map { [$0] } ?? []
+        for id in order where (durations[id] ?? 0) >= ZoomAutoScaler.minPiece {
+            focusedIDs.insert(id)
+        }
+        for c in clicks where c.hasWindow {
+            if let hit = overlapping.first(where: { $0.begin <= c.t + 1e-9 && c.t <= $0.end + 1e-9 }) {
+                focusedIDs.insert(hit.id)
+            }
+        }
+        let fits = overlapping
+            .filter { focusedIDs.contains($0.id) }
+            .compactMap { ZoomAutoScaler.fitScale(subject: $0.rect, view: viewSize, min: 1.0, max: hi) }
+        return fits.min() ?? 1.0
     }
 
     /// Where to hold the frame while typing: the click that focused the field if
