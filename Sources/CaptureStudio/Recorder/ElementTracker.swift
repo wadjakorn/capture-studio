@@ -16,9 +16,43 @@ enum ElementFilter {
     /// A clicked element covering at least this fraction of the captured area is
     /// a whole container/canvas, not a specific control worth framing.
     static let maxClickCoverage = 0.85
+    /// Top-level window / pane container roles returned when clicking inside
+    /// non-AX-granular apps (e.g. Electron/custom canvases) — never single
+    /// controls to lean toward or zoom out to.
+    static let ignoredClickRoles: Set<String> = [
+        "AXWindow", "AXApplication", "AXScrollArea", "AXSplitGroup",
+        "AXWebArea", "AXSheet", "AXDrawer",
+    ]
+    /// Generic layout container roles: accepted only when small enough to be a
+    /// real control (e.g. an icon button wrapped in AXGroup), not a whole pane
+    /// or full-width toolbar strip.
+    static let containerClickRoles: Set<String> = [
+        "AXGroup", "AXList", "AXOutline", "AXTable",
+    ]
+    static let maxContainerClickCoverage = 0.15
+    static let maxContainerClickSide = 0.75
 
     static func isSecure(role: String?, subrole: String?) -> Bool {
         role == secureRole || subrole == secureRole
+    }
+
+    static func isUsableClickRole(_ role: String?, rect: CGRect, in bounds: CGRect) -> Bool {
+        guard bounds.width > 0, bounds.height > 0 else { return false }
+        let coverage = Double(rect.width * rect.height) / Double(bounds.width * bounds.height)
+        guard coverage < maxClickCoverage else { return false }
+        if let role {
+            if ignoredClickRoles.contains(role) { return false }
+            if containerClickRoles.contains(role) {
+                let wFrac = Double(rect.width / bounds.width)
+                let hFrac = Double(rect.height / bounds.height)
+                if coverage >= maxContainerClickCoverage
+                    || wFrac >= maxContainerClickSide
+                    || hFrac >= maxContainerClickSide {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     static func acceptClick(role: String?, subrole: String?, frame: CGRect,
@@ -27,8 +61,7 @@ enum ElementFilter {
               frame.width > 0, frame.height > 0,
               captured.width > 0, captured.height > 0,
               frame.intersects(captured) else { return nil }
-        let coverage = Double(frame.width * frame.height) / Double(captured.width * captured.height)
-        guard coverage < maxClickCoverage else { return nil }
+        guard isUsableClickRole(role, rect: frame, in: captured) else { return nil }
         return frame
     }
 

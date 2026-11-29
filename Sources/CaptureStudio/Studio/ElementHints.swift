@@ -52,18 +52,18 @@ enum ElementHints {
     }
 
     /// Clicked UI controls mapped into source pixels, excluding overly wide
-    /// containers (`>= 85%` of source area).
+    /// containers (`>= 85%` of source area) and top-level window/pane roles.
     static func clickedControls(lines: [ElementLine], display: DisplayInfo,
                                 sourceSize: CGSize, duration: Double = .infinity) -> [ClickedControl] {
-        let srcArea = Double(sourceSize.width * sourceSize.height)
-        guard srcArea > 0 else { return [] }
+        let srcBounds = CGRect(origin: .zero, size: sourceSize)
+        guard srcBounds.width > 0, srcBounds.height > 0 else { return [] }
         var out: [ClickedControl] = []
         for line in lines where line.k == .click && line.t >= -1e-6 && line.t <= duration + 0.001 {
             guard !ElementFilter.isSecure(role: line.role, subrole: nil),
                   let rect = sourceRect(x: line.x, y: line.y, w: line.w, h: line.h,
                                         display: display, sourceSize: sourceSize)
             else { continue }
-            guard Double(rect.width * rect.height) / srcArea < ElementFilter.maxClickCoverage
+            guard ElementFilter.isUsableClickRole(line.role, rect: rect, in: srcBounds)
             else { continue }
             out.append(ClickedControl(t: max(0, line.t), rect: rect, role: line.role))
         }
@@ -72,13 +72,15 @@ enum ElementHints {
 
     /// Contiguous caret-movement stretches (≥ `minMoves` samples with gaps
     /// ≤ `maxGap`), paired with the focused text field rect active during them.
+    /// Excludes caret samples caused purely by dragging or resizing the window
+    /// (where the caret's offset inside the focused field did not move).
     static func caretTracks(lines: [ElementLine], display: DisplayInfo, sourceSize: CGSize,
                             duration: Double, maxGap: Double = 1.5,
                             minMoves: Int = 3) -> [CaretTrack] {
         guard sourceSize.width > 0, sourceSize.height > 0, duration > 0 else { return [] }
         let sorted = lines.sorted { $0.t < $1.t }
 
-        // Build focus spans in source pixels.
+        // Build focus events in source pixels.
         var focusEvents: [(t: Double, rect: CGRect)] = []
         for line in sorted where line.k == .focus && line.t <= duration + 0.001 {
             guard !ElementFilter.isSecure(role: line.role, subrole: nil),
@@ -86,58 +88,111 @@ enum ElementHints {
                                      display: display, sourceSize: sourceSize) else { continue }
             focusEvents.append((max(0, line.t), r))
         }
-        func focusAt(_ t: Double, containing p: CGPoint) -> CGRect? {
-            // Prefer the most recent focus event at or before `t` (plus tiny
-            // 0.25s grace in case caret was logged on the same poll tick).
-            if let recent = focusEvents.last(where: { $0.t <= t + 0.25 }) {
-                if recent.rect.insetBy(dx: -8, dy: -8).contains(p) { return recent.rect }
+        func focusAt(_ t: Double, containing p: CGPoint, caretHeight: Double) -> CGRect? {
+            // macOS AXBoundsForRange on Retina displays often reports a caret
+            // midpoint 6–12 px above the AXTextArea's minY, so allow a generous
+            // scale-aware margin. Never look further ahead than 0.02 s (same
+            // poll tick) so a 5 Hz focus poll during a window drag doesn't grab
+            // the NEXT tick's moved rect, and when a same-tick focus exists, do
+            // not fall back to an older pre-drag historical focus rect.
+            let margin = max(24.0, caretHeight * 1.5)
+            if let sameTick = focusEvents.last(where: { abs($0.t - t) <= 0.02 }) {
+                return sameTick.rect.insetBy(dx: -margin, dy: -margin).contains(p)
+                    ? sameTick.rect : nil
             }
-            return focusEvents.last(where: {
-                $0.t <= t + 0.25 && $0.rect.insetBy(dx: -8, dy: -8).contains(p)
-            })?.rect
+            if let recent = focusEvents.last(where: { $0.t <= t + 0.02 }),
+               recent.rect.insetBy(dx: -margin, dy: -margin).contains(p) {
+                return recent.rect
+            }
+            return nil
         }
 
-        // Collect caret midpoints in source pixels.
-        var rawCarets: [CursorSample] = []
+        // Collect caret samples paired with their active focus rect and split
+        // runs on time gaps, window drags, field switches, or focus nil<->non-nil
+        // transitions so drags/field-switches never bridge into false tracks.
+        struct CaretEntry {
+            var sample: CursorSample
+            var focus: CGRect?
+            var rel: CGPoint
+            var caretHeight: Double
+        }
+        var runs: [[CaretEntry]] = []
         for line in sorted where line.k == .caret && line.t >= -1e-6 && line.t <= duration + 0.001 {
             guard !ElementFilter.isSecure(role: line.role, subrole: nil) else { continue }
             let w = max(line.w, 1)
             guard line.h > 0 else { continue }
-            let mid = CursorOverlay.sourcePoint(x: line.x + w / 2, y: line.y + line.h / 2,
+            let top = CursorOverlay.sourcePoint(x: line.x + w / 2, y: line.y,
                                                 display: display, sourceSize: sourceSize)
+            let bot = CursorOverlay.sourcePoint(x: line.x + w / 2, y: line.y + line.h,
+                                                display: display, sourceSize: sourceSize)
+            let mid = CGPoint(x: (top.x + bot.x) / 2, y: (top.y + bot.y) / 2)
             guard CGRect(origin: .zero, size: sourceSize).contains(mid) else { continue }
-            rawCarets.append(CursorSample(t: max(0, min(line.t, duration)), p: mid, cursor: "ibeam"))
-        }
-        guard !rawCarets.isEmpty else { return [] }
+            let caretH = max(1.0, abs(Double(bot.y - top.y)))
+            let t = max(0, min(line.t, duration))
+            let focus = focusAt(t, containing: mid, caretHeight: caretH)
+            let rel = focus.map { CGPoint(x: mid.x - $0.minX, y: mid.y - $0.minY) } ?? mid
+            let entry = CaretEntry(
+                sample: CursorSample(t: t, p: mid, cursor: "ibeam"),
+                focus: focus, rel: rel, caretHeight: caretH)
 
-        // Group into contiguous runs with gaps <= maxGap.
-        var runs: [[CursorSample]] = []
-        for s in rawCarets {
-            if let last = runs.last?.last, s.t - last.t <= maxGap + 1e-9 {
-                runs[runs.count - 1].append(s)
+            if let prev = runs.last?.last {
+                let timeOK = entry.sample.t - prev.sample.t <= maxGap + 1e-9
+                var sameContext = timeOK && ((entry.focus == nil) == (prev.focus == nil))
+                if sameContext, let curF = entry.focus, let prevF = prev.focus {
+                    let fieldOriginShift = hypot(Double(curF.minX - prevF.minX),
+                                                 Double(curF.minY - prevF.minY))
+                    let dragDeadband = max(3.0, max(entry.caretHeight, prev.caretHeight) * 0.15)
+                    let relMove = hypot(Double(entry.rel.x - prev.rel.x),
+                                        Double(entry.rel.y - prev.rel.y))
+                    if fieldOriginShift >= 2.0 {
+                        // A moved focus rect is either a window drag (caret's
+                        // relative offset inside the field stayed within
+                        // dragDeadband), a focus switch to another input, or a
+                        // single-column multi-line field growing vertically on
+                        // Enter (same minX & width, real caret movement).
+                        let sameColumnGrowth = abs(Double(curF.minX - prevF.minX)) < 4.0
+                            && abs(Double(curF.width - prevF.width)) < 4.0
+                            && abs(Double(curF.height - prevF.height)) >= 2.0
+                            && curF.intersects(prevF)
+                            && (abs(Double(curF.minY - prevF.minY)) < 4.0
+                                || abs(Double(curF.maxY - prevF.maxY)) < 4.0)
+                            && relMove >= dragDeadband
+                        if !sameColumnGrowth {
+                            sameContext = false
+                        }
+                    } else if abs(Double(curF.width - prevF.width)) >= 4.0 {
+                        // Same origin but different field width (e.g. layout/tab switch).
+                        sameContext = false
+                    }
+                }
+                if sameContext {
+                    runs[runs.count - 1].append(entry)
+                } else {
+                    runs.append([entry])
+                }
             } else {
-                runs.append([s])
+                runs.append([entry])
             }
         }
+        guard !runs.isEmpty else { return [] }
 
         var out: [CaretTrack] = []
         for run in runs {
-            // Count actual caret moves (distinct positions >= 1 px apart).
+            // Count actual caret moves (distinct relative positions >= 1 px apart).
             var moves = 1
-            var prev = run[0].p
-            for s in run.dropFirst() {
-                if hypot(Double(s.p.x - prev.x), Double(s.p.y - prev.y)) >= 1.0 {
+            var prev = run[0].rel
+            for e in run.dropFirst() {
+                if hypot(Double(e.rel.x - prev.x), Double(e.rel.y - prev.y)) >= 1.0 {
                     moves += 1
-                    prev = s.p
+                    prev = e.rel
                 }
             }
             guard moves >= minMoves, let first = run.first, let last = run.last,
-                  last.t > first.t else { continue }
-            let midSample = run[run.count / 2]
-            let field = focusAt(midSample.t, containing: midSample.p)
-                ?? focusAt(first.t, containing: first.p)
-            out.append(CaretTrack(span: TimeSpan(begin: first.t, end: last.t),
-                                  field: field, samples: run))
+                  last.sample.t > first.sample.t else { continue }
+            let midEntry = run[run.count / 2]
+            let field = midEntry.focus ?? first.focus
+            out.append(CaretTrack(span: TimeSpan(begin: first.sample.t, end: last.sample.t),
+                                  field: field, samples: run.map(\.sample)))
         }
         return out
     }

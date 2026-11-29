@@ -207,4 +207,91 @@ struct ElementHintsTests {
         #expect(abs(collapsed.caretTracks[0].span.end - 1.8) < 1e-6)
         #expect(abs(collapsed.caretTracks[1].span.begin - 2.5) < 1e-6)
     }
+
+    @Test func windowDragWithFocusedFieldDoesNotCreateFalseCaretTrack() {
+        // Real-world Retina 2x geometry matching 11.27.05: AXTextArea + caret
+        // logged with dy = -8 px above focus.minY. Dragging the window shifts
+        // focus and caret together (zero relative motion) -> must NOT produce
+        // a typing CaretTrack; actual typing inside the same field DOES.
+        let display = DisplayInfo(displayID: 1, pixelWidth: 2704, pixelHeight: 1756,
+                                  pointWidth: 1352, pointHeight: 878, scaleFactor: 2,
+                                  originX: 0, originY: 0)
+        let source = CGSize(width: 2704, height: 1756)
+        let lines: [ElementLine] = [
+            // Real typing at t=3.6..4.8 (focus stays at x=612, y=616; caret moves right)
+            ElementLine(t: 3.6, k: .focus, role: "AXTextArea", x: 612, y: 616, w: 239, h: 28),
+            ElementLine(t: 3.6, k: .caret, role: "AXTextArea", x: 620.6, y: 603, w: 1, h: 18),
+            ElementLine(t: 3.8, k: .caret, role: "AXTextArea", x: 628.9, y: 603, w: 1, h: 18),
+            ElementLine(t: 4.4, k: .caret, role: "AXTextArea", x: 636.0, y: 603, w: 1, h: 18),
+            ElementLine(t: 4.8, k: .caret, role: "AXTextArea", x: 644.7, y: 603, w: 1, h: 18),
+            // Window drag at t=15.6..16.6 (focus & caret shift together by exact same dx/dy)
+            ElementLine(t: 15.6, k: .focus, role: "AXTextArea", x: 587, y: 624, w: 239, h: 28),
+            ElementLine(t: 15.6, k: .caret, role: "AXTextArea", x: 619.7, y: 611, w: 1, h: 18),
+            ElementLine(t: 15.8, k: .focus, role: "AXTextArea", x: 638, y: 653, w: 239, h: 28),
+            ElementLine(t: 15.8, k: .caret, role: "AXTextArea", x: 670.7, y: 640, w: 1, h: 18),
+            ElementLine(t: 16.0, k: .focus, role: "AXTextArea", x: 697, y: 675, w: 239, h: 28),
+            ElementLine(t: 16.0, k: .caret, role: "AXTextArea", x: 729.7, y: 662, w: 1, h: 18),
+            ElementLine(t: 16.2, k: .focus, role: "AXTextArea", x: 729, y: 671, w: 239, h: 28),
+            ElementLine(t: 16.2, k: .caret, role: "AXTextArea", x: 761.7, y: 658, w: 1, h: 18),
+        ]
+
+        let tracks = ElementHints.caretTracks(lines: lines, display: display,
+                                              sourceSize: source, duration: 20)
+        // Only the real typing track [3.6, 4.8] survives, and it pairs with its Retina AXTextArea!
+        #expect(tracks.count == 1)
+        #expect(abs(tracks[0].span.begin - 3.6) < 1e-6)
+        #expect(abs(tracks[0].span.end - 4.8) < 1e-6)
+        #expect(tracks[0].field != nil)
+        #expect(abs((tracks[0].field?.width ?? 0) - 478) < 1)
+    }
+
+    @Test func clickedControlsDropsLegacyAXWindowLines() {
+        let display = DisplayInfo(displayID: 1, pixelWidth: 2704, pixelHeight: 1756,
+                                  pointWidth: 1352, pointHeight: 878, scaleFactor: 2,
+                                  originX: 0, originY: 0)
+        let source = CGSize(width: 2704, height: 1756)
+        let lines = [
+            ElementLine(t: 1.5, k: .click, role: "AXWindow", x: 188, y: 78, w: 763, h: 584),
+            ElementLine(t: 2.3, k: .click, role: "AXButton", x: 352, y: 137, w: 48, h: 24),
+        ]
+        let controls = ElementHints.clickedControls(lines: lines, display: display,
+                                                    sourceSize: source, duration: 10)
+        #expect(controls.count == 1)
+        #expect(controls[0].role == "AXButton")
+    }
+
+    @Test func fieldSwitchesDoNotSynthesizeFalseTypingAndPreserveNewFieldStart() {
+        let display = DisplayInfo(displayID: 1, pixelWidth: 2704, pixelHeight: 1756,
+                                  pointWidth: 1352, pointHeight: 878, scaleFactor: 2,
+                                  originX: 0, originY: 0)
+        let source = CGSize(width: 2704, height: 1756)
+
+        // 1. Clicking 3 different fields within 1.5 s without typing -> 0 tracks.
+        let clickFields: [ElementLine] = [
+            ElementLine(t: 1.0, k: .focus, role: "AXTextField", x: 100, y: 100, w: 200, h: 28),
+            ElementLine(t: 1.0, k: .caret, role: "AXTextField", x: 105, y: 104, w: 1, h: 18),
+            ElementLine(t: 1.4, k: .focus, role: "AXTextField", x: 100, y: 200, w: 200, h: 28),
+            ElementLine(t: 1.4, k: .caret, role: "AXTextField", x: 140, y: 204, w: 1, h: 18),
+            ElementLine(t: 1.8, k: .focus, role: "AXTextField", x: 100, y: 300, w: 200, h: 28),
+            ElementLine(t: 1.8, k: .caret, role: "AXTextField", x: 180, y: 304, w: 1, h: 18),
+        ]
+        #expect(ElementHints.caretTracks(lines: clickFields, display: display,
+                                         sourceSize: source, duration: 10).isEmpty)
+
+        // 2. Switching from Field A to empty Field B at identical relative offset
+        //    then typing preserves Field B's initial sample at t=2.0.
+        let switchAndType: [ElementLine] = [
+            ElementLine(t: 1.0, k: .focus, role: "AXTextField", x: 100, y: 100, w: 200, h: 28),
+            ElementLine(t: 1.0, k: .caret, role: "AXTextField", x: 102, y: 104, w: 1, h: 18),
+            ElementLine(t: 2.0, k: .focus, role: "AXTextField", x: 100, y: 200, w: 200, h: 28),
+            ElementLine(t: 2.0, k: .caret, role: "AXTextField", x: 102, y: 204, w: 1, h: 18),
+            ElementLine(t: 2.2, k: .caret, role: "AXTextField", x: 120, y: 204, w: 1, h: 18),
+            ElementLine(t: 2.4, k: .caret, role: "AXTextField", x: 140, y: 204, w: 1, h: 18),
+        ]
+        let tracks = ElementHints.caretTracks(lines: switchAndType, display: display,
+                                              sourceSize: source, duration: 10)
+        #expect(tracks.count == 1)
+        #expect(abs(tracks[0].span.begin - 2.0) < 1e-6)
+        #expect(abs(tracks[0].span.end - 2.4) < 1e-6)
+    }
 }

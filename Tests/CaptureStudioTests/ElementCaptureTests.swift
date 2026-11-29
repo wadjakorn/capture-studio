@@ -119,4 +119,28 @@ struct ElementCaptureTests {
         #expect(back.elementCapture == "on")
         #expect(back.keyCapture == "off")
     }
+
+    @Test func clickFilterRejectsWindowAndLargeContainerRoles() {
+        let captured = CGRect(x: 0, y: 0, width: 1352, height: 878)
+        // Whole-window fallback clicks (e.g. Electron) must never pass as clicked controls.
+        #expect(ElementFilter.acceptClick(role: "AXWindow", subrole: nil,
+                                          frame: CGRect(x: 200, y: 120, width: 763, height: 584),
+                                          captured: captured) == nil)
+        #expect(ElementFilter.acceptClick(role: "AXScrollArea", subrole: nil,
+                                          frame: CGRect(x: 100, y: 100, width: 300, height: 400),
+                                          captured: captured) == nil)
+        // Large AXList / full-width AXGroup toolbar strip rejected, small icon AXGroup accepted.
+        #expect(ElementFilter.acceptClick(role: "AXList", subrole: nil,
+                                          frame: CGRect(x: 200, y: 200, width: 687, height: 348),
+                                          captured: captured) == nil)
+        #expect(ElementFilter.acceptClick(role: "AXGroup", subrole: nil,
+                                          frame: CGRect(x: 0, y: 0, width: 1352, height: 32),
+                                          captured: captured) == nil)
+        #expect(ElementFilter.acceptClick(role: "AXGroup", subrole: nil,
+                                          frame: CGRect(x: 400, y: 300, width: 24, height: 24),
+                                          captured: captured) != nil)
+        #expect(ElementFilter.acceptClick(role: "AXButton", subrole: nil,
+                                          frame: CGRect(x: 350, y: 137, width: 80, height: 28),
+                                          captured: captured) != nil)
+    }
 }

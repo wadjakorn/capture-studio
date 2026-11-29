@@ -198,4 +198,13 @@ import CoreGraphics
         // Well under 100 KB for 10 minutes of realistic activity.
         #expect(data.count < 100_000)
     }
+
+    @Test func visibleWindowsRejectsTinyExternalDisplayOverhangSlivers() {
+        let captured = CGRect(x: 0, y: 0, width: 1352, height: 878)
+        let overhang = cand(35028, CGRect(x: -344, y: -1119, width: 2048, height: 1121)) // 2 pt visible strip
+        let real = cand(49462, CGRect(x: 192, y: 161, width: 893, height: 584))
+        let visible = ActiveWindow.visibleWindows([overhang, real], captured: captured,
+                                                  ownPID: 999, contentIDs: [])
+        #expect(visible.map(\.id) == [49462])
+    }
 }

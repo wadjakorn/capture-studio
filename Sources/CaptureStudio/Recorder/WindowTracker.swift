@@ -50,9 +50,10 @@ enum ActiveWindow {
         var out: [WindowCandidate] = []
         var seen: Set<Int> = []
         for c in candidates {
+            let visible = c.frame.intersection(captured)
             guard c.id > 0, c.layer >= 0, c.layer <= maxSceneLayer, c.alpha > 0,
-                  Double(c.frame.width) >= minSide, Double(c.frame.height) >= minSide,
-                  c.frame.intersects(captured) else { continue }
+                  !visible.isNull,
+                  Double(visible.width) >= minSide, Double(visible.height) >= minSide else { continue }
             if c.pid == ownPID && !contentIDs.contains(c.id) { continue }
             guard seen.insert(c.id).inserted else { continue }
             out.append(c)
