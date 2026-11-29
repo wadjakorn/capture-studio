@@ -101,6 +101,10 @@ struct StudioView: View {
                 }
                 .keyboardShortcut(.cancelAction).opacity(0)
             }
+            if model.isPickingZoomWindow {
+                Button("") { model.finishPickingZoomWindow() }
+                    .keyboardShortcut(.defaultAction).opacity(0)
+            }
             // Block window close while exporting (minimize stays allowed).
             StudioWindowCloseGuard(isExporting: { model.isExporting })
             // ⌘Z / ⇧⌘Z → edit history (text fields keep their own undo).
@@ -140,8 +144,8 @@ struct StudioView: View {
                     if model.selectedZoomMode == .manual {
                         ZoomCanvasOverlay(model: model)
                     }
-                    // Passive dashed outline of the selected follow block's home window.
-                    if model.selectedZoomHomeWindowRect != nil {
+                    // Passive dashed outline(s) of the selected follow block's home window(s).
+                    if !model.selectedZoomHomeWindowRects.isEmpty {
                         ZoomWindowOutlineOverlay(model: model)
                     }
                     if model.subtitleSelected {

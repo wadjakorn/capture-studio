@@ -308,4 +308,168 @@ enum WindowHints {
         guard lo < spans.count, spans[lo].begin <= t else { return nil }
         return spans[lo].rect
     }
+
+    // MARK: - Exact playhead window geometry (for canvas overlays & picker)
+
+    /// Exact on-screen window geometry at one instant, in source pixels
+    /// (top-left origin), without camera-smoothing drag unions, jitter snapping,
+    /// or `maxCoverage` filtering.
+    struct ExactWindow: Equatable, Sendable {
+        var id: Int
+        var rect: CGRect
+        var z: Int
+        var atPlayhead: Bool
+    }
+
+    /// Reconstructs exact raw visible ordinary windows at time `t` (master
+    /// timeline) from `sceneEvents` + `pointerLines`, linearly interpolating
+    /// active window moves (`dt <= 0.35 s`) so dragged windows align cleanly
+    /// with the video frame on screen. Pure — unit-tested.
+    static func exactWindows(at t: Double, sceneEvents: [SceneWindowEvent],
+                             pointerLines: [WindowLine] = [],
+                             display: DisplayInfo, sourceSize: CGSize,
+                             duration: Double,
+                             layers: ClosedRange<Int> = 0...0) -> [ExactWindow] {
+        guard sourceSize.width > 0, sourceSize.height > 0, duration > 0 else { return [] }
+        let source = CGRect(origin: .zero, size: sourceSize)
+        let clampedT = min(max(t, 0), duration)
+
+        // Build per-window timestamped samples for linear interpolation during moves.
+        struct RawSample { var t: Double; var rect: CGRect }
+        var samplesByID: [Int: [RawSample]] = [:]
+
+        func toSourceRect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect? {
+            usableRect(x: x, y: y, w: w, h: h, display: display, sourceSize: sourceSize,
+                       source: source, maxCoverage: .infinity)
+        }
+
+        if !sceneEvents.isEmpty {
+            let sorted = sceneEvents.sorted { $0.t < $1.t }
+            let firstT = sorted.first?.t ?? 0
+            let snapToZero = firstT > 0 && firstT <= leadIn
+            var active: [Int: (rect: CGRect?, layer: Int)] = [:]
+            var order: [Int] = []
+
+            for ev in sorted {
+                let et = snapToZero && ev.t <= firstT + 1e-9 ? 0 : ev.t
+                if let id = ev.wid, id > 0, (ev.ev == .appear || ev.ev == .move),
+                   layers.contains(ev.layer), let r = ev.r, r.count == 4,
+                   let rect = toSourceRect(r[0], r[1], r[2], r[3]) {
+                    samplesByID[id, default: []].append(RawSample(t: et, rect: rect))
+                }
+                guard et <= clampedT + 1e-9 else { continue }
+                switch ev.ev {
+                case .appear:
+                    guard let id = ev.wid, id > 0 else { continue }
+                    let rect = (layers.contains(ev.layer) && ev.r?.count == 4)
+                        ? toSourceRect(ev.r![0], ev.r![1], ev.r![2], ev.r![3]) : nil
+                    active[id] = (rect, ev.layer)
+                    order.removeAll { $0 == id }
+                    let z = ev.z ?? order.count
+                    order.insert(id, at: min(max(z, 0), order.count))
+                case .move:
+                    guard let id = ev.wid, id > 0 else { continue }
+                    let rect = (layers.contains(ev.layer) && ev.r?.count == 4)
+                        ? toSourceRect(ev.r![0], ev.r![1], ev.r![2], ev.r![3]) : nil
+                    active[id] = (rect, ev.layer)
+                    if !order.contains(id) { order.append(id) }
+                case .disappear:
+                    guard let id = ev.wid, id > 0 else { continue }
+                    active.removeValue(forKey: id)
+                    order.removeAll { $0 == id }
+                case .order:
+                    if let ord = ev.order { order = ord }
+                }
+            }
+
+            // Merge 10 Hz pointer-line geometry updates for already-active windows
+            // (cuts drag lag in half on legacy 5 Hz scene recordings too).
+            for line in pointerLines where !line.isNone && line.id > 0 {
+                if let rect = toSourceRect(line.x, line.y, line.w, line.h) {
+                    samplesByID[line.id, default: []].append(RawSample(t: line.t, rect: rect))
+                }
+            }
+
+            func interpolatedRect(id: Int, fallback: CGRect) -> CGRect {
+                guard var list = samplesByID[id], !list.isEmpty else { return fallback }
+                list.sort { $0.t < $1.t }
+                // Find bracketing samples around clampedT.
+                var prev: RawSample?
+                var next: RawSample?
+                for s in list {
+                    if s.t <= clampedT + 1e-9 { prev = s }
+                    else { next = s; break }
+                }
+                guard let a = prev else { return fallback }
+                if let b = next, b.t > a.t + 1e-6, b.t - a.t <= 0.35, a.rect != b.rect {
+                    let f = CGFloat(min(max((clampedT - a.t) / (b.t - a.t), 0), 1))
+                    return CGRect(
+                        x: a.rect.minX + (b.rect.minX - a.rect.minX) * f,
+                        y: a.rect.minY + (b.rect.minY - a.rect.minY) * f,
+                        width: a.rect.width + (b.rect.width - a.rect.width) * f,
+                        height: a.rect.height + (b.rect.height - a.rect.height) * f
+                    ).intersection(source)
+                }
+                return a.rect
+            }
+
+            var out: [ExactWindow] = []
+            for (z, id) in order.enumerated() {
+                guard let state = active[id], let base = state.rect else { continue }
+                let rect = interpolatedRect(id: id, fallback: base)
+                guard !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+                out.append(ExactWindow(id: id, rect: rect, z: z, atPlayhead: true))
+            }
+            return out
+        }
+
+        // Legacy fallback: pointer lines only (no scene events).
+        let sortedPtr = pointerLines.sorted { $0.t < $1.t }
+        var current: WindowLine?
+        for line in sortedPtr {
+            if line.t <= clampedT + 1e-9 { current = line } else { break }
+        }
+        guard let line = current, !line.isNone, line.id > 0,
+              let rect = toSourceRect(line.x, line.y, line.w, line.h) else { return [] }
+        return [ExactWindow(id: line.id, rect: rect, z: 0, atPlayhead: true)]
+    }
+
+    /// Windows offered by the on-canvas picker for a block `[span.begin, span.end)`
+    /// while viewing frame `t`: every window visible at `t` gets its exact
+    /// interpolated rect (`atPlayhead = true`); any other window seen during the
+    /// block appears dimmed (`atPlayhead = false`) at its position nearest to `t`.
+    static func pickableWindows(at t: Double, inBlock span: (begin: Double, end: Double),
+                                sceneEvents: [SceneWindowEvent],
+                                pointerLines: [WindowLine] = [],
+                                display: DisplayInfo, sourceSize: CGSize,
+                                duration: Double) -> [ExactWindow] {
+        let nowWindows = exactWindows(at: t, sceneEvents: sceneEvents, pointerLines: pointerLines,
+                                      display: display, sourceSize: sourceSize, duration: duration)
+        var byID: [Int: ExactWindow] = [:]
+        for w in nowWindows { byID[w.id] = w }
+
+        // Add any other windows seen during `[span.begin, span.end)` that aren't
+        // currently visible at `t` (drawn dimmed).
+        let allSpans: [SceneWindowSpan] = !sceneEvents.isEmpty
+            ? sceneSpans(events: sceneEvents, display: display, sourceSize: sourceSize,
+                         duration: duration, layers: 0...0, minStable: 0, maxCoverage: .infinity)
+            : sceneSpansFromPointer(spans(lines: pointerLines, display: display,
+                                          sourceSize: sourceSize, duration: duration))
+        let overlapping = allSpans.filter {
+            $0.end > span.begin + 1e-9 && $0.begin < span.end - 1e-9 && byID[$0.id] == nil
+        }
+        var otherByID: [Int: (span: SceneWindowSpan, dist: Double)] = [:]
+        for s in overlapping {
+            let dist = t < s.begin ? s.begin - t : (t > s.end ? t - s.end : 0)
+            if let existing = otherByID[s.id] {
+                if dist < existing.dist - 1e-9 { otherByID[s.id] = (s, dist) }
+            } else {
+                otherByID[s.id] = (s, dist)
+            }
+        }
+        for (id, item) in otherByID {
+            byID[id] = ExactWindow(id: id, rect: item.span.rect, z: item.span.z, atPlayhead: false)
+        }
+        return Array(byID.values)
+    }
 }

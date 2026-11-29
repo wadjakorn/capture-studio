@@ -292,23 +292,31 @@ struct ZoomInspector: View {
 
     @ViewBuilder
     private func windowPickerRow(_ block: ZoomBlock) -> some View {
-        let picked = block.windowID != nil
+        let pickedIDs = block.effectiveWindowIDs
+        let pickedCount = pickedIDs.count
+        let underPointer = model.windowUnderPointerAtPlayhead
+        let pointerAlreadyPicked = underPointer.map { pickedIDs.contains($0) } ?? false
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("Window:")
+                Text("Windows:")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(picked ? "Picked" : "Chosen for you")
+                Text(pickedCount == 0
+                     ? "Chosen for you"
+                     : (pickedCount == 1 ? "1 picked" : "\(pickedCount) picked"))
                     .font(.caption.weight(.medium))
                 Spacer(minLength: 4)
                 if model.isPickingZoomWindow {
+                    Button("Done") { model.finishPickingZoomWindow() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     Button("Cancel") { model.cancelPickingZoomWindow() }
                         .controlSize(.small)
                 } else {
-                    Button(picked ? "Pick another…" : "Pick on canvas…") {
+                    Button(pickedCount > 0 ? "Edit on canvas…" : "Pick on canvas…") {
                         model.beginPickingZoomWindow()
                     }
                     .controlSize(.small)
-                    if picked {
+                    if pickedCount > 0 {
                         Button("Clear") { model.pickZoomWindow(nil) }
                             .controlSize(.small)
                     }
@@ -318,13 +326,19 @@ struct ZoomInspector: View {
                 Button {
                     model.useWindowUnderPointerForSelectedZoom()
                 } label: {
-                    Label("Use window under pointer here", systemImage: "cursorarrow.click")
+                    Label(pickedCount > 0 && !pointerAlreadyPicked
+                          ? "Add window under pointer here"
+                          : "Use window under pointer here",
+                          systemImage: pickedCount > 0 && !pointerAlreadyPicked
+                          ? "plus.rectangle.on.rectangle" : "cursorarrow.click")
                 }
                 .controlSize(.small)
-                .disabled(model.windowUnderPointerAtPlayhead == nil)
+                .disabled(underPointer == nil || pointerAlreadyPicked)
             }
-            if picked && model.selectedZoomStory?.pickedWindowMissing == true {
-                Text("That window is not on screen in this block — using the automatic choice.")
+            if pickedCount > 0 && model.selectedZoomStory?.pickedWindowMissing == true {
+                Text(pickedCount == 1
+                     ? "That window is not on screen in this block — using the automatic choice."
+                     : "None of those windows are on screen in this block — using the automatic choice.")
                     .font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }

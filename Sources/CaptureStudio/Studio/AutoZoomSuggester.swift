@@ -453,7 +453,7 @@ enum AutoZoomSuggester {
                         b.auto = r.auto
                         b.show = r.effectiveShow
                     }
-                    b.windowID = r.windowID
+                    b.windowIDs = r.windowIDs
                 }
                 b.sensitivity = replaced?.sensitivity
                 b.overflow = replaced?.overflow

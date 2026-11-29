@@ -192,4 +192,114 @@ import CoreGraphics
         #expect(abs(mappedFit.minX - 270) < 1e-3)
         #expect(abs(mappedFit.minY - (656.25 + 270 * (1080.0 / 1920.0))) < 1e-3)
     }
+
+    @Test func multiWindowFocusFramesUnionOfAllPickedWindows() throws {
+        // Multi-window Codable round-trip + dedup + legacy compatibility.
+        let multi = ZoomBlock(begin: 1, end: 8,
+                              auto: ZoomAutoScale(min: 0.5, max: 3.0),
+                              show: .window, windowIDs: [1, 2, 1, 0, -3])
+        #expect(multi.effectiveWindowIDs == [1, 2])
+        let data = try JSONEncoder().encode(multi)
+        let decoded = try JSONDecoder().decode(ZoomBlock.self, from: data)
+        #expect(decoded.effectiveWindowIDs == [1, 2])
+
+        // Legacy single windowID JSON decodes into effectiveWindowIDs = [42].
+        let legacyJSON = Data(#"{"id":"\#(UUID().uuidString)","begin":0,"end":5,"windowID":42}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(ZoomBlock.self, from: legacyJSON)
+        #expect(legacyDecoded.effectiveWindowIDs == [42])
+        #expect(legacyDecoded.windowID == 42)
+
+        // Two side-by-side windows picked together → frames their union!
+        var cfg = AutoZoomConfig()
+        cfg.windows = [WindowSpan(begin: 0, end: 10, rect: winRight, id: 2)]
+        cfg.sceneWindows = [
+            SceneWindowSpan(id: 1, begin: 0, end: 10, rect: winLeft, z: 0),
+            SceneWindowSpan(id: 2, begin: 0, end: 10, rect: winRight, z: 1),
+        ]
+        let single = ZoomBlock(begin: 1, end: 8, auto: ZoomAutoScale(min: 0.5, max: 3.0),
+                               show: .window, windowID: 1)
+        let expSingle = ZoomAutoScaler.expand(blocks: [single],
+                                              cursor: cursorAt(CGPoint(x: 1500, y: 500)),
+                                              sourceSize: hd, config: cfg)
+        let expMulti = ZoomAutoScaler.expand(blocks: [multi],
+                                             cursor: cursorAt(CGPoint(x: 1500, y: 500)),
+                                             sourceSize: hd, config: cfg)
+        #expect(expMulti.homeWindowIDs[multi.id] == [1, 2])
+        let singleScale = ZoomAutoScaler.scale(at: 4.0, in: expSingle)!
+        let multiScale = ZoomAutoScaler.scale(at: 4.0, in: expMulti)!
+        // Union of left + right is much wider than left alone → zooms out wider.
+        #expect(multiScale < singleScale - 0.3)
+
+        // Rendered viewport at t=4.0 contains BOTH windows!
+        let track = AutoZoomTrack.build(blocks: [multi],
+                                        cursorSamples: cursorAt(CGPoint(x: 1500, y: 500)),
+                                        sourceSize: hd, config: cfg)
+        let s = AutoZoomTrack.sample(at: 4.0, track: track)
+        let halfW = hd.width / (2 * s.scale), halfH = hd.height / (2 * s.scale)
+        let visible = CGRect(x: s.focus.x - halfW, y: s.focus.y - halfH,
+                             width: 2 * halfW, height: 2 * halfH)
+        #expect(visible.contains(winLeft))
+        #expect(visible.contains(winRight))
+    }
+
+    @Test func exactWindowsNeverSmearsDragOrDropsLargeWindowAndInterpolates() {
+        let display = DisplayInfo(displayID: 1, pixelWidth: 2704, pixelHeight: 1756,
+                                  pointWidth: 1352, pointHeight: 878, scaleFactor: 2,
+                                  originX: 0, originY: 0)
+        let src = CGSize(width: 2560, height: 1662)
+        // Reproduces real recording 11.19.30: 91% window at t=20.4, then dragged at t=24.9..25.1.
+        let scene: [SceneWindowEvent] = [
+            .appear(t: 0.04, wid: 1, z: 0, x: 188, y: 78, w: 763, h: 584, layer: 0),
+            .appear(t: 20.45, wid: 2, z: 0, x: 74, y: 31, w: 1278, h: 847, layer: 0), // 91.2% coverage!
+            .move(t: 24.90, wid: 2, x: 455, y: 329, w: 796, h: 523, layer: 0),
+            .move(t: 25.10, wid: 2, x: 385, y: 297, w: 796, h: 523, layer: 0),
+        ]
+        // At t=21.0, large 91.2% window MUST still be present (not dropped by 85% cap).
+        let at21 = WindowHints.exactWindows(at: 21.0, sceneEvents: scene,
+                                            display: display, sourceSize: src, duration: 30)
+        let w2At21 = at21.first { $0.id == 2 }
+        #expect(w2At21 != nil)
+        #expect(abs((w2At21?.rect.width ?? 0) - 1278.0 / 1352.0 * 2560.0) < 2.0)
+
+        // At t=25.0 (midway between 24.90 and 25.10), window 2 is linearly interpolated
+        // to exact midpoint x=420, y=313 (NOT unioned into a giant drag blob!).
+        let at25 = WindowHints.exactWindows(at: 25.0, sceneEvents: scene,
+                                            display: display, sourceSize: src, duration: 30)
+        let w2At25 = at25.first { $0.id == 2 }!
+        let expectedX = 420.0 / 1352.0 * 2560.0
+        let expectedY = 313.0 / 878.0 * 1662.0
+        let expectedW = 796.0 / 1352.0 * 2560.0
+        #expect(abs(w2At25.rect.minX - expectedX) < 2.0)
+        #expect(abs(w2At25.rect.minY - expectedY) < 2.0)
+        #expect(abs(w2At25.rect.width - expectedW) < 2.0)
+    }
+
+    @Test func followToManualTypingSeamSynchronizesScaleAndPanInLockstep() {
+        // Reproduces follow (1.25x, left) -> manual typing (2.0x, right) -> follow (1.25x, left).
+        let cursor = cursorAt(CGPoint(x: 450, y: 400))
+        let b1 = ZoomBlock(begin: 0, end: 4.0, scale: 1.25, mode: .follow, show: .pointer)
+        let b2 = ZoomBlock(begin: 4.0, end: 7.0, scale: 2.0, mode: .manual,
+                           focusX: 0.72, focusY: 0.62)
+        let b3 = ZoomBlock(begin: 7.0, end: 11.0, scale: 1.25, mode: .follow, show: .pointer)
+        let track = AutoZoomTrack.build(blocks: [b1, b2, b3], cursorSamples: cursor,
+                                        sourceSize: hd, config: AutoZoomConfig())
+
+        // Before seam (t = 3.90): neither scale nor pan has prematurely jumped!
+        let before = AutoZoomTrack.sample(at: 3.90, track: track)
+        #expect(abs(before.scale - 1.25) < 1e-3)
+
+        // At midpoint of entering transition: scale progress (log-space) and
+        // focus progress move in exact lockstep (no "zoom first, then pan" lag!).
+        let start = AutoZoomTrack.sample(at: 4.0, track: track)
+        let settled = AutoZoomTrack.sample(at: 5.5, track: track)
+        #expect(abs(settled.scale - 2.0) < 1e-3)
+        let totalDx = Double(settled.focus.x - start.focus.x)
+        #expect(abs(totalDx) > 200)
+        for dt in [0.10, 0.20, 0.30, 0.40] {
+            let mid = AutoZoomTrack.sample(at: 4.0 + dt, track: track)
+            let pPan = Double(mid.focus.x - start.focus.x) / totalDx
+            let pScale = log(Double(mid.scale) / 1.25) / log(2.0 / 1.25)
+            #expect(abs(pPan - pScale) < 0.03)
+        }
+    }
 }

@@ -295,15 +295,41 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
     /// Where this block came from. nil = not recorded (a project from before
     /// this was kept).
     var made: ZoomMade?
-    /// Explicit recorded window number chosen by the user (`> 0`). nil =
-    /// automatic (longest time under the pointer). Per-block — not copied by
-    /// "apply to all".
-    var windowID: Int?
+    /// Explicit recorded window numbers chosen by the user (all `> 0`, unique,
+    /// in pick order). nil/empty = automatic (longest time under the pointer).
+    /// Multiple IDs frame the union of all picked windows. Per-block — not copied
+    /// by "apply to all".
+    var windowIDs: [Int]?
+
+    /// Convenience single-window accessor (first picked window). Setting a
+    /// positive value picks that one window; setting nil/<=0 clears all picks.
+    var windowID: Int? {
+        get { windowIDs?.first }
+        set { windowIDs = Self.cleanWindowIDs(newValue.map { [$0] }) }
+    }
+
+    /// Normalized positive unique picked window IDs (empty = automatic).
+    var effectiveWindowIDs: [Int] { windowIDs ?? [] }
+
+    static func cleanWindowIDs(_ raw: [Int]?) -> [Int]? {
+        guard let raw else { return nil }
+        var seen: Set<Int> = []
+        var out: [Int] = []
+        for id in raw where id > 0 {
+            if seen.insert(id).inserted { out.append(id) }
+        }
+        return out.isEmpty ? nil : out
+    }
 
     /// `show`, or for a block where it was never chosen: "decide for me" with a
     /// zoom range and the pointer without.
     var effectiveShow: ZoomShow {
         show ?? (auto != nil ? .auto : .pointer)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, begin, end, scale, sensitivity, overflow, mode, focusX, focusY
+        case auto, show, made, windowID, windowIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -323,15 +349,40 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         if show == nil, let legacy = auto?.legacyShow { show = legacy }
         auto?.legacyShow = nil
         made = try? c.decodeIfPresent(ZoomMade.self, forKey: .made)
-        let rawWin = try? c.decodeIfPresent(Int.self, forKey: .windowID)
-        windowID = rawWin.flatMap { $0 > 0 ? $0 : nil }
+        if let rawList = try? c.decodeIfPresent([Int].self, forKey: .windowIDs) {
+            windowIDs = Self.cleanWindowIDs(rawList)
+        } else if let rawWin = try? c.decodeIfPresent(Int.self, forKey: .windowID) {
+            windowIDs = Self.cleanWindowIDs([rawWin])
+        } else {
+            windowIDs = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(begin, forKey: .begin)
+        try c.encode(end, forKey: .end)
+        try c.encodeIfPresent(scale, forKey: .scale)
+        try c.encodeIfPresent(sensitivity, forKey: .sensitivity)
+        try c.encodeIfPresent(overflow, forKey: .overflow)
+        try c.encodeIfPresent(mode, forKey: .mode)
+        try c.encodeIfPresent(focusX, forKey: .focusX)
+        try c.encodeIfPresent(focusY, forKey: .focusY)
+        try c.encodeIfPresent(auto, forKey: .auto)
+        try c.encodeIfPresent(show, forKey: .show)
+        try c.encodeIfPresent(made, forKey: .made)
+        if let ids = Self.cleanWindowIDs(windowIDs) {
+            try c.encode(ids, forKey: .windowIDs)
+            if ids.count == 1 { try c.encode(ids[0], forKey: .windowID) }
+        }
     }
 
     init(id: UUID = UUID(), begin: Double, end: Double, scale: Double? = nil,
          sensitivity: Double? = nil, overflow: Bool? = nil,
          mode: ZoomMode? = nil, focusX: Double? = nil, focusY: Double? = nil,
          auto: ZoomAutoScale? = nil, show: ZoomShow? = nil, made: ZoomMade? = nil,
-         windowID: Int? = nil) {
+         windowID: Int? = nil, windowIDs: [Int]? = nil) {
         self.id = id
         self.begin = begin
         self.end = end
@@ -344,7 +395,11 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         self.auto = auto
         self.show = show
         self.made = made
-        self.windowID = windowID.flatMap { $0 > 0 ? $0 : nil }
+        if let windowIDs {
+            self.windowIDs = Self.cleanWindowIDs(windowIDs)
+        } else {
+            self.windowIDs = Self.cleanWindowIDs(windowID.map { [$0] })
+        }
     }
 }
 

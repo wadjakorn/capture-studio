@@ -25,28 +25,33 @@ enum WindowPickerHitTest {
     }
 }
 
-/// Passive dashed outline showing which window the selected `.window`/`.both`
+/// Passive dashed outlines showing which window(s) the selected `.window`/`.both`
 /// zoom block is currently staying with (since window titles are never recorded).
 struct ZoomWindowOutlineOverlay: View {
     @ObservedObject var model: StudioModel
 
     var body: some View {
         GeometryReader { geo in
-            if let norm = model.selectedZoomHomeWindowRect, model.renderSize.width > 0 {
+            let rects = model.selectedZoomHomeWindowRects
+            if !rects.isEmpty, model.renderSize.width > 0 {
                 let videoRect = aspectFitRect(model.renderSize, in: geo.size)
-                let box = CGRect(
-                    x: videoRect.minX + norm.minX * videoRect.width,
-                    y: videoRect.minY + norm.minY * videoRect.height,
-                    width: norm.width * videoRect.width,
-                    height: norm.height * videoRect.height
-                )
-                .intersection(videoRect)
-                if !box.isNull, box.width > 2, box.height > 2 {
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(Color.teal.opacity(0.85),
-                                style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                        .frame(width: box.width, height: box.height)
-                        .position(x: box.midX, y: box.midY)
+                ZStack {
+                    ForEach(Array(rects.enumerated()), id: \.offset) { _, norm in
+                        let box = CGRect(
+                            x: videoRect.minX + norm.minX * videoRect.width,
+                            y: videoRect.minY + norm.minY * videoRect.height,
+                            width: norm.width * videoRect.width,
+                            height: norm.height * videoRect.height
+                        )
+                        .intersection(videoRect)
+                        if !box.isNull, box.width > 2, box.height > 2 {
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(Color.teal.opacity(0.85),
+                                        style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                                .frame(width: box.width, height: box.height)
+                                .position(x: box.midX, y: box.midY)
+                        }
+                    }
                 }
             }
         }
@@ -63,9 +68,10 @@ struct ZoomWindowOutlineOverlay: View {
     }
 }
 
-/// Active on-canvas window picker: zoom is suspended in preview while active;
-/// draws every window seen during the selected zoom block (current-playhead
-/// windows crisply, other-time windows dimmed) and lets the user click one.
+/// Active on-canvas multi-window picker: zoom is suspended in preview while
+/// active; draws every window seen during the selected zoom block (exact
+/// playhead rects crisply, other-time windows dimmed) and lets the user click
+/// one or more windows to toggle them in/out of the focus set.
 struct ZoomWindowPickerOverlay: View {
     @ObservedObject var model: StudioModel
     @State private var hoveredID: Int?
@@ -75,10 +81,10 @@ struct ZoomWindowPickerOverlay: View {
             if model.renderSize.width > 0 {
                 let videoRect = aspectFitRect(model.renderSize, in: geo.size)
                 let windows = model.pickableZoomWindows
-                let pickedID = model.selectedZoomBlock?.windowID
+                let pickedIDs = Set(model.selectedZoomBlock?.effectiveWindowIDs ?? [])
                 ZStack(alignment: .top) {
                     // Hit-capture layer sits behind the top banner so clicking or
-                    // hovering the banner/Cancel button never hits a window behind it.
+                    // hovering the banner buttons never hits a window behind it.
                     Color.black.opacity(0.18)
                         .frame(width: videoRect.width, height: videoRect.height)
                         .position(x: videoRect.midX, y: videoRect.midY)
@@ -101,15 +107,12 @@ struct ZoomWindowPickerOverlay: View {
                                 .onEnded { value in
                                     let loc = value.location
                                     guard videoRect.contains(loc), videoRect.width > 0, videoRect.height > 0 else {
-                                        model.cancelPickingZoomWindow()
                                         return
                                     }
                                     let norm = CGPoint(x: (loc.x - videoRect.minX) / videoRect.width,
                                                        y: (loc.y - videoRect.minY) / videoRect.height)
                                     if let hit = WindowPickerHitTest.pick(at: norm, windows: windows) {
-                                        model.pickZoomWindow(hit)
-                                    } else {
-                                        model.cancelPickingZoomWindow()
+                                        model.togglePickedZoomWindow(hit)
                                     }
                                 }
                         )
@@ -125,32 +128,50 @@ struct ZoomWindowPickerOverlay: View {
                         .intersection(videoRect)
                         if !box.isNull, box.width > 2, box.height > 2 {
                             let isHover = hoveredID == w.id
-                            let isPicked = pickedID == w.id
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(isHover ? Color.accentColor.opacity(0.20)
-                                      : (isPicked ? Color.teal.opacity(0.12) : Color.clear))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .stroke(
-                                            isHover ? Color.accentColor
-                                            : (isPicked ? Color.teal
-                                               : Color.white.opacity(w.atPlayhead ? 0.85 : 0.35)),
-                                            style: StrokeStyle(
-                                                lineWidth: isHover || isPicked ? 3 : 1.5,
-                                                dash: w.atPlayhead ? [] : [5, 4])
-                                        )
-                                )
-                                .frame(width: box.width, height: box.height)
-                                .position(x: box.midX, y: box.midY)
-                                .allowsHitTesting(false)
+                            let isPicked = pickedIDs.contains(w.id)
+                            ZStack(alignment: .topLeading) {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(isPicked
+                                          ? Color.teal.opacity(isHover ? 0.24 : 0.16)
+                                          : (isHover ? Color.accentColor.opacity(0.18) : Color.clear))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .stroke(
+                                                isPicked ? Color.teal
+                                                : (isHover ? Color.accentColor
+                                                   : Color.white.opacity(w.atPlayhead ? 0.85 : 0.35)),
+                                                style: StrokeStyle(
+                                                    lineWidth: isHover || isPicked ? 3 : 1.5,
+                                                    dash: w.atPlayhead ? [] : [5, 4])
+                                            )
+                                    )
+                                if isPicked {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white, Color.teal)
+                                        .padding(6)
+                                }
+                            }
+                            .frame(width: box.width, height: box.height)
+                            .position(x: box.midX, y: box.midY)
+                            .allowsHitTesting(false)
                         }
                     }
 
                     // Instruction banner sits as a sibling above the hit layer.
                     HStack(spacing: 8) {
-                        Text("Click a window to stay with it")
+                        Text(pickedIDs.isEmpty
+                             ? "Click one or more windows to focus"
+                             : "\(pickedIDs.count) \(pickedIDs.count == 1 ? "window" : "windows") selected — click to toggle")
                             .font(.caption.weight(.medium))
+                        if !pickedIDs.isEmpty {
+                            Button("Clear") { model.clearPickedZoomWindowsInPicker() }
+                                .controlSize(.mini)
+                        }
                         Button("Cancel") { model.cancelPickingZoomWindow() }
+                            .controlSize(.mini)
+                        Button("Done") { model.finishPickingZoomWindow() }
+                            .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
                     }
                     .padding(.horizontal, 10)

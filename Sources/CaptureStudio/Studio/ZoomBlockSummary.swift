@@ -33,9 +33,12 @@ struct ZoomBlockStory: Equatable {
     var leans: [Double] = []
     /// Times of newly appeared windows/sheets for which the block zoomed out.
     var appearances: [Double] = []
-    /// Resolved home window ID for this block, if any.
-    var homeWindowID: Int? = nil
-    /// True when the block has an explicit `windowID` that never appeared on
+    /// Resolved home window IDs for this block (single automatic window, or
+    /// one or more user-picked windows).
+    var homeWindowIDs: [Int] = []
+    /// First resolved home window ID for this block, if any.
+    var homeWindowID: Int? { homeWindowIDs.first }
+    /// True when the block has explicit `windowIDs` that never appeared on
     /// screen during this block's span (fell back to automatic selection).
     var pickedWindowMissing = false
 }
@@ -172,7 +175,7 @@ enum ZoomBlockSummary {
             },
             leans: leans,
             appearances: appearances,
-            homeWindowID: x.homeWindowID[block.id],
+            homeWindowIDs: x.homeWindowIDs[block.id] ?? [],
             pickedWindowMissing: x.pickedWindowMissing.contains(block.id))
     }
 }

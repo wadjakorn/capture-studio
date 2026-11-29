@@ -188,9 +188,12 @@ final class WindowTracker {
         var generation = 0
     }
 
-    /// Minimum interval between routine scene-log diffs (~5 Hz on the 10 Hz
-    /// timer); clicks and the initial sample latch `pendingScene`.
-    private static let sceneInterval = 0.19
+    /// Minimum interval between routine scene-log diffs. `0` diffs on every
+    /// 10 Hz timer tick using the already-fetched `CGWindowListCopyWindowInfo`
+    /// array (zero extra WindowServer IPC, zero extra bytes when stationary
+    /// thanks to `WindowSceneLog.moveDeadband`, and 2× tighter tracking during
+    /// window drags).
+    private nonisolated static let sceneInterval = 0.0
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue = DispatchQueue(label: "dev.wadjakorn.capture-studio.window-tracker",

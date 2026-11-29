@@ -838,6 +838,7 @@ final class StudioModel: ObservableObject {
             cursorSamples = []; clickSamples = []; zoomActivity = ZoomActivity()
             mouseDownTimes = []
             zoomWindows = []
+            rawPointerWindowLines = []
             sceneWindows = []
             sceneWindowEvents = []
             zoomAppearances = []
@@ -864,13 +865,18 @@ final class StudioModel: ObservableObject {
         // Optional (recordings made before it existed have none).
         if let rawWindows = try? Data(contentsOf: bundle.windowsURL) {
             let decoded = WindowsCodec.decodeAll(rawWindows)
+            rawPointerWindowLines = decoded.pointer
             zoomWindows = WindowHints.spans(lines: decoded.pointer, display: display,
                                             sourceSize: sourceSize, duration: dur)
             sceneWindowEvents = decoded.scene
+            // Use `maxCoverage: .infinity` for `sceneWindows` so explicitly picked
+            // large/maximized windows (e.g. >85% of screen) stay framable.
             sceneWindows = decoded.scene.isEmpty
                 ? WindowHints.sceneSpansFromPointer(zoomWindows)
                 : WindowHints.sceneSpans(events: decoded.scene, display: display,
-                                         sourceSize: sourceSize, duration: dur)
+                                         sourceSize: sourceSize, duration: dur,
+                                         layers: 0...0, minStable: WindowHints.minStable,
+                                         maxCoverage: .infinity)
             if decoded.scene.isEmpty {
                 zoomAppearances = []
             } else {
@@ -881,6 +887,7 @@ final class StudioModel: ObservableObject {
                     sceneSpans: allLayerSpans, sourceSize: sourceSize)
             }
         } else {
+            rawPointerWindowLines = []
             zoomWindows = []
             sceneWindowEvents = []
             sceneWindows = []
@@ -1367,6 +1374,9 @@ final class StudioModel: ObservableObject {
     /// The window under the pointer, in master time (remapped inside
     /// `withCollapsedTimeline`). Empty for recordings without `windows.jsonl`.
     private var zoomWindows: [WindowSpan] = []
+    /// Raw 10 Hz pointer-window lines from `windows.jsonl` (master time),
+    /// merged with `sceneWindowEvents` for exact playhead overlay geometry.
+    private var rawPointerWindowLines: [WindowLine] = []
     /// All ordinary windows touching the captured area, in master time (from 0b
     /// scene events, falling back to `zoomWindows` on legacy clips).
     private(set) var sceneWindows: [SceneWindowSpan] = []
@@ -1537,37 +1547,89 @@ final class StudioModel: ObservableObject {
 
     func commitZoomEdit() { saveEdit() }
 
-    /// Whether the user is actively picking a window on the canvas for the
+    /// Whether the user is actively picking window(s) on the canvas for the
     /// selected zoom block (preview zoom is temporarily suspended; never affects export).
     @Published private(set) var isPickingZoomWindow = false
+    /// Snapshot of the selected block's `windowIDs` when picking began, so
+    /// Cancel / Esc cleanly reverts any mid-picker toggles.
+    private var pickingInitialWindowIDs: (blockID: UUID, windowIDs: [Int]?)?
 
     func beginPickingZoomWindow() {
-        guard selectedZoomBlock != nil, hasWindowData, !isPickingZoomWindow else { return }
+        guard let b = selectedZoomBlock, hasWindowData, !isPickingZoomWindow else { return }
+        if isPlaying { player?.pause() }
+        // Park the playhead inside the selected block so the canvas shows the
+        // actual frames this block covers.
+        if !(b.begin <= currentTime && currentTime < b.end) {
+            seek(to: min((b.begin + b.end) / 2, duration))
+        }
+        pickingInitialWindowIDs = (b.id, b.windowIDs)
         isPickingZoomWindow = true
         rerenderPausedFrame()
     }
 
     func cancelPickingZoomWindow() {
         guard isPickingZoomWindow else { return }
+        if let snap = pickingInitialWindowIDs,
+           let i = zoomBlocks.firstIndex(where: { $0.id == snap.blockID }) {
+            zoomBlocks[i].windowIDs = snap.windowIDs
+        }
+        pickingInitialWindowIDs = nil
         isPickingZoomWindow = false
         rerenderPausedFrame()
     }
 
-    /// Assign or clear (`nil`) the selected zoom block's explicit window ID.
+    /// Commit the multi-window toggles made while picking and exit picker mode.
+    func finishPickingZoomWindow() {
+        guard isPickingZoomWindow else { return }
+        let snap = pickingInitialWindowIDs
+        pickingInitialWindowIDs = nil
+        isPickingZoomWindow = false
+        rerenderPausedFrame()
+        if let snap,
+           let b = zoomBlocks.first(where: { $0.id == snap.blockID }),
+           b.windowIDs != snap.windowIDs {
+            saveEdit()
+        }
+    }
+
+    /// Toggle a single window ID in/out of the selected block's focus set while
+    /// the on-canvas picker stays open (enabling multi-window selection).
+    func togglePickedZoomWindow(_ windowID: Int) {
+        guard windowID > 0, let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
+        var ids = zoomBlocks[i].effectiveWindowIDs
+        if let existing = ids.firstIndex(of: windowID) {
+            ids.remove(at: existing)
+        } else {
+            ids.append(windowID)
+        }
+        zoomBlocks[i].windowIDs = ZoomBlock.cleanWindowIDs(ids)
+    }
+
+    /// Clear all picked windows while staying in the on-canvas picker.
+    func clearPickedZoomWindowsInPicker() {
+        guard let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
+        zoomBlocks[i].windowIDs = nil
+    }
+
+    /// Assign a single window ID or clear (`nil`) on the selected zoom block
+    /// and persist immediately.
     func pickZoomWindow(_ windowID: Int?) {
         let wasPicking = isPickingZoomWindow
+        pickingInitialWindowIDs = nil
         isPickingZoomWindow = false
         guard let id = selectedZoomBlockID,
               let i = zoomBlocks.firstIndex(where: { $0.id == id }) else {
             if wasPicking { rerenderPausedFrame() }
             return
         }
-        let clean = windowID.flatMap { $0 > 0 ? $0 : nil }
-        guard zoomBlocks[i].windowID != clean else {
+        let clean = ZoomBlock.cleanWindowIDs(windowID.map { [$0] })
+        guard zoomBlocks[i].windowIDs != clean else {
             if wasPicking { rerenderPausedFrame() }
             return
         }
-        zoomBlocks[i].windowID = clean
+        zoomBlocks[i].windowIDs = clean
         rerenderPausedFrame()
         saveEdit()
     }
@@ -1596,9 +1658,18 @@ final class StudioModel: ObservableObject {
         return hit.id
     }
 
+    /// Adds the window under the pointer at the playhead to the selected block's
+    /// focus set (supporting multi-window picking via timeline scrubbing too).
     func useWindowUnderPointerForSelectedZoom() {
-        guard let wid = windowUnderPointerAtPlayhead else { return }
-        pickZoomWindow(wid)
+        guard let wid = windowUnderPointerAtPlayhead,
+              let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
+        var ids = zoomBlocks[i].effectiveWindowIDs
+        guard !ids.contains(wid) else { return }
+        ids.append(wid)
+        zoomBlocks[i].windowIDs = ZoomBlock.cleanWindowIDs(ids)
+        rerenderPausedFrame()
+        saveEdit()
     }
 
     /// Lightweight `CompositorLayout` carrying just the screen placement needed
@@ -1612,94 +1683,69 @@ final class StudioModel: ObservableObject {
         return layout
     }
 
-    /// Windows seen during the visible (post-cut) span of the selected zoom
-    /// block, in normalized `0...1` canvas coordinates, for `ZoomWindowPickerOverlay`.
+    /// Windows seen during the selected zoom block, in normalized `0...1` canvas
+    /// coordinates for `ZoomWindowPickerOverlay`. Uses exact interpolated raw
+    /// window geometry at `currentTime` (no camera-smoothing drag unions, jitter
+    /// snapping, or `maxCoverage` drops) so boxes align pixel-for-pixel with the
+    /// actual app windows visible in the video frame.
     var pickableZoomWindows: [PickableWindow] {
-        guard let b = selectedZoomBlock, sourceSize.width > 0, sourceSize.height > 0 else { return [] }
+        guard let b = selectedZoomBlock,
+              let display = meta?.display,
+              sourceSize.width > 0, sourceSize.height > 0, duration > 0 else { return [] }
         let canvas = renderSize
         guard canvas.width > 0, canvas.height > 0 else { return [] }
-        let span: (begin: Double, end: Double)
-        let now: Double
-        let windows: [SceneWindowSpan]
-        if !previewCuts.isEmpty {
-            guard let collapsed = TimelineCut.span(begin: b.begin, end: b.end, cuts: previewCuts)
-            else { return [] }
-            span = collapsed
-            now = TimelineCut.map(currentTime, cuts: previewCuts)
-            windows = WindowHints.collapsed(sceneWindows, cuts: previewCuts)
-        } else {
-            span = (b.begin, b.end)
-            now = currentTime
-            windows = sceneWindows
-        }
         let layout = previewPlacementLayout(canvas: canvas)
-        let overlapping = windows.filter { $0.end > span.begin + 1e-9 && $0.begin < span.end - 1e-9 }
-        guard !overlapping.isEmpty else { return [] }
-        var byID: [Int: (span: SceneWindowSpan, atPlayhead: Bool, dur: Double)] = [:]
-        for s in overlapping {
-            let atNow = s.begin <= now && now < s.end
-            let dur = min(s.end, span.end) - max(s.begin, span.begin)
-            if let existing = byID[s.id] {
-                if atNow && !existing.atPlayhead {
-                    byID[s.id] = (s, true, dur)
-                } else if atNow == existing.atPlayhead && dur > existing.dur {
-                    byID[s.id] = (s, atNow, dur)
-                }
-            } else {
-                byID[s.id] = (s, atNow, dur)
-            }
-        }
-        return byID.values.map { item in
-            let r = StudioCompositor.sourceRectToCanvas(item.span.rect, layout: layout)
+        let exact = WindowHints.pickableWindows(
+            at: currentTime, inBlock: (b.begin, b.end),
+            sceneEvents: sceneWindowEvents, pointerLines: rawPointerWindowLines,
+            display: display, sourceSize: sourceSize, duration: duration)
+        return exact.map { item in
+            let r = StudioCompositor.sourceRectToCanvas(item.rect, layout: layout)
             let norm = CGRect(x: r.minX / canvas.width, y: r.minY / canvas.height,
                               width: r.width / canvas.width, height: r.height / canvas.height)
-            return PickableWindow(id: item.span.id, rect: norm, z: item.span.z,
-                                  atPlayhead: item.atPlayhead)
+            return PickableWindow(id: item.id, rect: norm, z: item.z, atPlayhead: item.atPlayhead)
         }
     }
 
-    /// Normalized `0...1` canvas rect of the selected `.window`/`.both` block's
-    /// active home window at the playhead (mapped through `canvasZoomAtPlayhead`),
-    /// for the passive outline overlay.
-    var selectedZoomHomeWindowRect: CGRect? {
+    /// Normalized `0...1` canvas rects of all active home/picked window(s) for
+    /// the selected `.window`/`.both` block at the playhead (mapped through
+    /// `canvasZoomAtPlayhead`), using exact interpolated raw window geometry.
+    var selectedZoomHomeWindowRects: [CGRect] {
         guard !isPickingZoomWindow,
               let b = selectedZoomBlock,
+              let display = meta?.display,
               (b.mode ?? .follow) == .follow,
               b.effectiveShow == .window || b.effectiveShow == .both,
-              let homeID = selectedZoomStory?.homeWindowID, homeID > 0,
-              sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+              let homeIDs = selectedZoomStory?.homeWindowIDs, !homeIDs.isEmpty,
+              sourceSize.width > 0, sourceSize.height > 0, duration > 0 else { return [] }
         let canvas = renderSize
-        guard canvas.width > 0, canvas.height > 0 else { return nil }
-        let span: (begin: Double, end: Double)
-        let now: Double
-        let scene: [SceneWindowSpan]
-        let ptr: [WindowSpan]
+        guard canvas.width > 0, canvas.height > 0 else { return [] }
+        // Confirm playhead lies inside the visible (post-cut) span of the block.
         if !previewCuts.isEmpty {
             guard let collapsed = TimelineCut.span(begin: b.begin, end: b.end, cuts: previewCuts)
-            else { return nil }
-            span = collapsed
-            now = TimelineCut.map(currentTime, cuts: previewCuts)
-            scene = WindowHints.collapsed(sceneWindows, cuts: previewCuts)
-            ptr = WindowHints.collapsed(zoomWindows, cuts: previewCuts)
+            else { return [] }
+            let nowCut = TimelineCut.map(currentTime, cuts: previewCuts)
+            guard collapsed.begin <= nowCut, nowCut < collapsed.end else { return [] }
         } else {
-            span = (b.begin, b.end)
-            now = currentTime
-            scene = sceneWindows
-            ptr = zoomWindows
+            guard b.begin <= currentTime, currentTime < b.end else { return [] }
         }
-        guard span.begin <= now, now < span.end else { return nil }
-        let srcRect = scene.first(where: {
-            $0.id == homeID && $0.begin <= now && now < $0.end
-        })?.rect ?? ptr.first(where: {
-            $0.id == homeID && $0.begin <= now && now < $0.end
-        })?.rect
-        guard let srcRect else { return nil }
+        let exact = WindowHints.exactWindows(
+            at: currentTime, sceneEvents: sceneWindowEvents, pointerLines: rawPointerWindowLines,
+            display: display, sourceSize: sourceSize, duration: duration)
+        let exactByID = Dictionary(uniqueKeysWithValues: exact.map { ($0.id, $0.rect) })
         let layout = previewPlacementLayout(canvas: canvas)
-        let r = StudioCompositor.sourceRectToCanvas(srcRect, layout: layout)
-        let norm = CGRect(x: r.minX / canvas.width, y: r.minY / canvas.height,
-                          width: r.width / canvas.width, height: r.height / canvas.height)
-        return canvasZoomAtPlayhead.map(norm)
+        let zoom = canvasZoomAtPlayhead
+        return homeIDs.compactMap { hid in
+            guard let srcRect = exactByID[hid] else { return nil }
+            let r = StudioCompositor.sourceRectToCanvas(srcRect, layout: layout)
+            let norm = CGRect(x: r.minX / canvas.width, y: r.minY / canvas.height,
+                              width: r.width / canvas.width, height: r.height / canvas.height)
+            return zoom.map(norm)
+        }
     }
+
+    /// First active home window rect (convenience wrapper).
+    var selectedZoomHomeWindowRect: CGRect? { selectedZoomHomeWindowRects.first }
 
     func removeZoomBlock(_ id: UUID) {
         if isPickingZoomWindow { cancelPickingZoomWindow() }
@@ -3549,6 +3595,7 @@ final class StudioModel: ObservableObject {
     /// `saveEdit()`, which would push a new step and wipe the redo stack.
     private func applyHistorySnapshot(_ s: EditState) {
         isPickingZoomWindow = false
+        pickingInitialWindowIDs = nil
         applyEdit(s)
         // Unconditional: crop-aspect / compositor / segment changes all need a
         // fresh player item, and a paused frame won't repaint otherwise.

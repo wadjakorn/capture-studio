@@ -338,6 +338,9 @@ enum AutoZoomTrack {
         var prevGeo: BlockGeometry?
         // Manual block index → index of the move entering / leaving it.
         var entering: [Int: Int] = [:], leaving: [Int: Int] = [:]
+        // Seam index `k` (between `run[k]` and `run[k + 1]`) → index of the pan
+        // move triggered at that seam, so scale transitions run in lockstep with pan.
+        var seamMove: [Int: Int] = [:]
 
         func append(to target: CGPoint, geo: BlockGeometry, d: Double? = nil,
                     time: (Double) -> Double) -> Int {
@@ -396,10 +399,12 @@ enum AutoZoomTrack {
                         let prevSpan = run[i - 1].end - run[i - 1].begin
                         let d = min(ZoomShotPlanner.duration(dNorm: dn, vPref: geo.tuning.vPref),
                                     prevSpan, span)
-                        _ = append(to: target, geo: geo, d: d) { _ in block.begin }
+                        seamMove[i - 1] = append(to: target, geo: geo, d: d) { _ in block.begin }
                     } else {
                         // Follow → manual: the move sits wholly inside the manual block.
-                        entering[i] = append(to: target, geo: geo) { block.begin + $0 / 2 }
+                        let idx = append(to: target, geo: geo) { block.begin + $0 / 2 }
+                        entering[i] = idx
+                        seamMove[i - 1] = idx
                     }
                 }
                 lastAim = nil
@@ -426,12 +431,14 @@ enum AutoZoomTrack {
                             _ = append(to: firstShot.center, geo: geo, d: 0) { _ in block.begin }
                         } else if prevMode == .manual, let pg = prevGeo {
                             // Manual → follow: the move ends at the boundary.
-                            leaving[i - 1] = append(to: firstShot.center, geo: pg) {
+                            let idx = append(to: firstShot.center, geo: pg) {
                                 block.begin - $0 / 2
                             }
+                            leaving[i - 1] = idx
+                            seamMove[i - 1] = idx
                         } else {
                             // Follow → follow with a different reach.
-                            _ = append(to: firstShot.center, geo: geo) { _ in block.begin }
+                            seamMove[i - 1] = append(to: firstShot.center, geo: geo) { _ in block.begin }
                         }
                     }
                     var fromAim = firstShot.aim
@@ -496,6 +503,62 @@ enum AutoZoomTrack {
                 planned[i].move.d = d
             }
         }
+        // Build scale blends at every internal seam AFTER move compression and
+        // cut-clamping so scale and pan share the exact same window and ease curve
+        // (eliminating "zoom first, then pan" double-moves at follow ↔ manual seams).
+        func seamTarget(_ b: ZoomBlock) -> Double {
+            max(ZoomBlock.minScale, b.scale ?? config.defaultScale)
+        }
+        func isSoftSeam(_ bT: Double) -> Bool {
+            config.softSeams.contains { abs($0 - bT) < 1e-6 }
+        }
+        func softStretch(_ k: Int, _ dir: Int) -> Double {
+            var j = k, len = run[k].end - run[k].begin
+            while j + dir >= 0, j + dir < run.count,
+                  seamTarget(run[j + dir]) == seamTarget(run[k]),
+                  !isSoftSeam(dir < 0 ? run[j].begin : run[j].end) {
+                j += dir
+                len += run[j].end - run[j].begin
+            }
+            return len
+        }
+        var scaleBlends: [ScaleBlend] = []
+        for k in 0..<max(0, run.count - 1) {
+            let bT = run[k + 1].begin
+            if config.discontinuities.contains(where: { abs($0 - bT) < 1e-6 }) { continue }
+            let a = seamTarget(run[k]), b = seamTarget(run[k + 1])
+            guard abs(a - b) > 1e-9 else { continue }
+            if isSoftSeam(bT) {
+                let ramp = rampFor(run[k + 1].sensitivity ?? config.defaultSensitivity)
+                let blend = min(max(0.4, ramp * 1.5 * abs(log2(b / a))),
+                                softStretch(k, -1) / 2, softStretch(k + 1, 1) / 2)
+                guard blend > 1e-9 else { continue }
+                let from = b < a ? bT - blend : bT
+                scaleBlends.append(ScaleBlend(from: from, to: from + blend, a: a, b: b, useEase: false))
+            } else if let idx = seamMove[k], planned[idx].move.d > 1e-9 {
+                let m = planned[idx].move
+                scaleBlends.append(ScaleBlend(from: m.t - m.d / 2, to: m.t + m.d / 2,
+                                              a: a, b: b, useEase: true))
+            } else {
+                // Scale-only seam (no pan move): smooth log-space ease over the ramp.
+                let ramp = rampFor(run[k + 1].sensitivity ?? config.defaultSensitivity)
+                let prevLen = run[k].end - run[k].begin
+                let nextLen = run[k + 1].end - run[k + 1].begin
+                let blend = min(ramp, prevLen, nextLen)
+                guard blend > 1e-9 else { continue }
+                scaleBlends.append(ScaleBlend(from: bT - blend / 2, to: bT + blend / 2,
+                                              a: a, b: b, useEase: true))
+            }
+        }
+        // Prevent any adjacent scale blends from overlapping.
+        if scaleBlends.count > 1 {
+            for idx in 0..<(scaleBlends.count - 1) where scaleBlends[idx].to > scaleBlends[idx + 1].from {
+                let mid = (scaleBlends[idx].to + scaleBlends[idx + 1].from) / 2
+                scaleBlends[idx].to = mid
+                scaleBlends[idx + 1].from = mid
+            }
+        }
+
         for i in planned.indices {
             planned[i].move.dipRatio = ZoomShotPlanner.dipRatio(
                 hold: planned[i].hold, dNorm: planned[i].dNorm, d: planned[i].move.d)
@@ -535,7 +598,7 @@ enum AutoZoomTrack {
             // the envelope: full inside the run, easing to 0 only at the run edges,
             // and stays 0 only for a pure fixed-1× run.
             let env = envelope(t, runStart: runStart, runEnd: runEnd, rIn: rIn, rOut: rOut)
-            let target = blendedTarget(t, run: run, config: config)
+            let target = blendedTarget(t, run: run, blends: scaleBlends, config: config)
             let weight = runIsFixedNoZoom ? 0 : env
 
             while next < moves.count && startTime(moves[next]) <= t {
@@ -629,68 +692,31 @@ enum AutoZoomTrack {
         return max(0, w)
     }
 
-    /// The zoom target at `t`: the current block's target, linearly blended with a
-    /// neighbour across a short window centred on each internal boundary so blocks
-    /// with different scales interpolate rather than stepping.
+    private struct ScaleBlend {
+        var from: Double
+        var to: Double
+        var a: Double
+        var b: Double
+        var useEase: Bool
+    }
+
+    /// The zoom target at `t`: the current block's target, smoothly eased in log
+    /// space across each internal seam using the same window and curve as the
+    /// seam's pan move so zoom and pan move as one unified motion.
     private static func blendedTarget(_ t: Double, run: [ZoomBlock],
+                                      blends: [ScaleBlend],
                                       config: AutoZoomConfig) -> Double {
-        func tgt(_ b: ZoomBlock) -> Double { max(ZoomBlock.minScale, b.scale ?? config.defaultScale) }
-        func span(_ b: ZoomBlock) -> Double { b.end - b.begin }
+        for bl in blends where bl.to > bl.from + 1e-9 && t > bl.from && t < bl.to {
+            let d = bl.to - bl.from
+            let mid = (bl.from + bl.to) / 2
+            let u = bl.useEase
+                ? ZoomShotPlanner.ease((t - mid) / d)
+                : smoothstep((t - bl.from) / d)
+            return bl.a * pow(bl.b / bl.a, u)
+        }
         var i = 0
         while i < run.count - 1 && t >= run[i].end - 1e-9 { i += 1 }
-        let cur = tgt(run[i])
-        let curSpan = span(run[i])
-        func isSoft(_ bT: Double) -> Bool {
-            config.softSeams.contains { abs($0 - bT) < 1e-6 }
-        }
-        // A boundary inside an auto block (a soft seam) eases over a zoom ramp
-        // scaled by how far the scale travels — out before the boundary, in
-        // after it, so the wider framing is the one shown while the camera
-        // travels. On a picture cut it steps with the picture.
-        if !config.softSeams.isEmpty {
-            // How long the scale has been / stays the same either side.
-            func stretch(_ k: Int, _ dir: Int) -> Double {
-                var j = k, len = span(run[k])
-                while j + dir >= 0, j + dir < run.count, tgt(run[j + dir]) == tgt(run[k]),
-                      !isSoft(dir < 0 ? run[j].begin : run[j].end) {
-                    j += dir
-                    len += span(run[j])
-                }
-                return len
-            }
-            for k in 0..<(run.count - 1) where isSoft(run[k + 1].begin) {
-                let bT = run[k + 1].begin
-                if config.discontinuities.contains(where: { abs($0 - bT) < 1e-6 }) { continue }
-                let a = tgt(run[k]), b = tgt(run[k + 1])
-                let ramp = rampFor(run[k + 1].sensitivity ?? config.defaultSensitivity)
-                let blend = min(max(0.4, ramp * 1.5 * abs(log2(b / a))),
-                                stretch(k, -1) / 2, stretch(k + 1, 1) / 2)
-                let from = b < a ? bT - blend : bT
-                guard blend > 1e-9, t > from, t < from + blend else { continue }
-                // Log space, so the zoom speed looks even.
-                return a * pow(b / a, smoothstep((t - from) / blend))
-            }
-        }
-        // Between two user blocks: a short linear blend, clamped to both
-        // adjacent spans so it never overruns a short block (the two
-        // half-windows meet at the block midpoint at most).
-        if i > 0, !isSoft(run[i].begin) {
-            let blend = min(0.3, curSpan, span(run[i - 1]))
-            let bT = run[i].begin
-            if blend > 1e-9, t < bT + blend / 2 {
-                let f = min(max((t - (bT - blend / 2)) / blend, 0), 1)
-                return tgt(run[i - 1]) + (cur - tgt(run[i - 1])) * f
-            }
-        }
-        if i < run.count - 1, !isSoft(run[i].end) {
-            let blend = min(0.3, curSpan, span(run[i + 1]))
-            let bT = run[i].end
-            if blend > 1e-9, t > bT - blend / 2 {
-                let f = min(max((t - (bT - blend / 2)) / blend, 0), 1)
-                return cur + (tgt(run[i + 1]) - cur) * f
-            }
-        }
-        return cur
+        return max(ZoomBlock.minScale, run[i].scale ?? config.defaultScale)
     }
 
     /// Interpolate the track at `t`. Outside the track (gaps / ends) → no zoom.
