@@ -121,6 +121,11 @@ import CoreGraphics
         }
         // Nearly the whole picture.
         #expect(rects(CGRect(x: 0, y: 30, width: 1920, height: 1050)).isEmpty)
+        // …kept when asked to (a cropped picture far smaller than the window).
+        #expect(WindowHints.spans(lines: [line(0, 5, CGRect(x: 0, y: 30, width: 1920, height: 1050))],
+                                  display: display, sourceSize: hd, duration: 5,
+                                  maxCoverage: .infinity).map(\.rect)
+                == [CGRect(x: 0, y: 30, width: 1920, height: 1050)])
         // Mostly outside the picture.
         #expect(rects(CGRect(x: 1800, y: 300, width: 800, height: 500)).isEmpty)
         // Partly outside: clipped.
@@ -415,7 +420,6 @@ import CoreGraphics
     private var config: AutoZoomSuggestConfig {
         var c = AutoZoomSuggestConfig(rampIn: 0.475, rampOut: 0.475)
         c.viewSize = hd
-        c.defaultScale = 2
         return c
     }
     private func suggest(_ activity: ZoomActivity, windows: [WindowSpan],
@@ -461,18 +465,11 @@ import CoreGraphics
         #expect(s < 2.3 && s >= 1.5)
     }
 
-    @Test func typingInASmallWindowHoldsTheWindowsFraming() {
+    @Test func typingInASmallWindowMakesNoBlockOfItsOwn() {
         let activity = ZoomActivity(clicks: clicks([1.5], at: CGPoint(x: 650, y: 350)),
                                     typing: [TimeSpan(begin: 2, end: 6)])
         let blocks = suggest(activity, windows: [WindowSpan(begin: 0, end: 20, rect: dialog)])
-        let typing = blocks.first { $0.mode == .manual }
-        // At 2.3× the view (835×470) is larger than the dialog plus its margin
-        // on both axes: the frame sits on the dialog's centre, not on the click.
-        #expect(abs((typing?.focusX ?? 0) - 900.0 / 1920) < 1e-6)
-        #expect(abs((typing?.focusY ?? 0) - 500.0 / 1080) < 1e-6)
-        // Without window data it holds on the click, as before.
-        let plain = suggest(activity, windows: []).first { $0.mode == .manual }
-        #expect(abs((plain?.focusX ?? 0) - 650.0 / 1920) < 1e-6)
+        #expect(blocks.count == 1 && blocks[0].mode == nil)
     }
 
     @Test func theClickThatOpenedTheDialogDoesNotVetoItsScale() {
@@ -481,22 +478,6 @@ import CoreGraphics
                 + clicks([6, 7], at: CGPoint(x: 900, y: 500)))
         #expect(suggest(activity, windows: [WindowSpan(begin: 5.5, end: 20, rect: dialog)])
             .map(\.scale) == [2.3])
-    }
-
-    @Test func aBlockKeepingItsOwnScaleFramesTypingForThatScale() {
-        let activity = ZoomActivity(clicks: clicks([1.5], at: CGPoint(x: 650, y: 350)),
-                                    typing: [TimeSpan(begin: 2, end: 6)])
-        var c = config
-        c.fixedScale = 4          // view 480×270: smaller than the dialog
-        let typing = AutoZoomSuggester.suggest(
-            activity: activity, cursorSamples: [], span: 0...60, sourceSize: hd, cuts: [],
-            config: c, windows: [WindowSpan(begin: 0, end: 20, rect: dialog)])
-            .first { $0.mode == .manual }
-        // The click stays in the frame: |click − centre| within the half view.
-        let fx = (typing?.focusX ?? 0) * 1920, fy = (typing?.focusY ?? 0) * 1080
-        #expect(abs(fx - 650) <= 240 && abs(fy - 350) <= 135)
-        // …and the frame does not show past the dialog's margin.
-        #expect(fx - 240 >= 600 - 0.07 * 480 - 1e-6)
     }
 
     @Test func aWindowAwayFromTheClicksChangesNothing() {
@@ -509,5 +490,18 @@ import CoreGraphics
         #expect(!a.isEmpty)
         #expect(a.map { [$0.begin, $0.end, $0.scale ?? -1, $0.focusX ?? -1, $0.focusY ?? -1] }
                 == b.map { [$0.begin, $0.end, $0.scale ?? -1, $0.focusX ?? -1, $0.focusY ?? -1] })
+    }
+}
+
+@Suite struct ShowsWholeSourceTests {
+    private let src = CGSize(width: 2560, height: 1662)
+    @Test func fullAndLetterboxedPicturesShowTheWholeSource() {
+        #expect(WindowHints.showsWholeSource(view: src, sourceSize: src))
+        // 9:16 fit at its widest: taller than the source, as wide.
+        #expect(WindowHints.showsWholeSource(view: CGSize(width: 2560, height: 4551), sourceSize: src))
+    }
+    @Test func aZoomedFitOrCropDoesNot() {
+        #expect(!WindowHints.showsWholeSource(view: CGSize(width: 1160, height: 1589), sourceSize: src))
+        #expect(!WindowHints.showsWholeSource(view: CGSize(width: 935, height: 1662), sourceSize: src))
     }
 }

@@ -112,6 +112,11 @@ struct CompositorLayout {
     /// background fill shows outside it; camera / subtitles / text are never
     /// clipped. nil = no framing.
     var screenFrame: CGRect?
+    /// Cover layouts only: the zoomed screen layers are clipped to the crop as
+    /// the zoom maps it, so a zoom below 1× (or a centred pan past the edge)
+    /// shrinks / moves the cropped picture over the background instead of
+    /// bringing the cropped-away recording back into view. Off = the latter.
+    var clipToCrop = false
 
     // Cursor / click overlays (composited from events.jsonl).
     var showCursor: Bool = false
@@ -374,7 +379,9 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
             // doesn't cover (letterbox bars, or overflow gaps at the window edge).
             // nil = no framing window → no clip (only the canvas crop at the end).
             // CI bottom-left space.
-            let frameCI: CGRect? = layout.screenFrame.map { Self.flip($0, in: layout.canvas.height) }
+            // A clipped crop adds the zoomed crop's own outline to that peephole.
+            let frameCI: CGRect? = Self.screenClip(layout: layout, zoom: canvasZoom)
+                .map { Self.flip($0, in: layout.canvas.height) }
             func framed(_ img: CIImage) -> CIImage {
                 guard let frameCI else { return img }
                 return img.cropped(to: frameCI)
@@ -716,6 +723,22 @@ final class StudioCompositor: NSObject, AVVideoCompositing {
                                     clamp: !zoom.overflow)
         let mapped = CanvasZoom(scale: zoom.scale, focus: focus, target: target)
         return mapped.isIdentity ? .identity : mapped
+    }
+
+    /// The rect (canvas px, top-left) the screen layers are clipped to at this
+    /// zoom: the framing window, intersected — when `clipToCrop` applies (cover
+    /// placement) — with the canvas-filling crop as `zoom` maps it. nil = no
+    /// clip. At identity the mapped crop is the whole canvas, so clipping it
+    /// changes nothing; at ≥ 1× with the edge held it still covers the canvas,
+    /// so only zooms below 1× or past the edge look different. Pure.
+    static func screenClip(layout: CompositorLayout, zoom: CanvasZoom) -> CGRect? {
+        guard layout.clipToCrop, layout.screenFit == nil, !zoom.isIdentity else {
+            return layout.screenFrame
+        }
+        let picture = zoom.map(CGRect(origin: .zero, size: layout.canvas))
+        guard let frame = layout.screenFrame else { return picture }
+        let both = frame.intersection(picture)
+        return both.isNull ? .zero : both
     }
 
     /// Screen-source pixel rect → canvas pixel rect (top-left origin), using

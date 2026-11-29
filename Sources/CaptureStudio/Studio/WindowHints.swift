@@ -32,6 +32,16 @@ enum WindowHints {
     static let minInside = 0.25
     /// A window covering at least this much of the picture bounds nothing.
     static let maxCoverage = 0.85
+    /// Whether the picture at 1× (`view`, source px — may exceed the source on
+    /// a letterboxed axis) shows at least `maxCoverage` of the source. Then a
+    /// window covering that much bounds nothing and is left out; when the
+    /// picture is a crop / zoomed fit / framing window much smaller than the
+    /// recording, such a window is far bigger than the picture and counts.
+    static func showsWholeSource(view: CGSize, sourceSize: CGSize) -> Bool {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return true }
+        let shown = Double(min(view.width, sourceSize.width) * min(view.height, sourceSize.height))
+        return shown >= maxCoverage * Double(sourceSize.width * sourceSize.height) - 1e-6
+    }
     /// Edges that move less than this fraction of the source width are jitter.
     static let jitter = 0.01
     /// A window under the pointer for less than this is passing through, or is
@@ -43,7 +53,8 @@ enum WindowHints {
     /// Stable window spans on the master timeline (`0…duration`), ascending,
     /// not overlapping. Stretches without a usable window are simply absent.
     static func spans(lines: [WindowLine], display: DisplayInfo, sourceSize: CGSize,
-                      duration: Double) -> [WindowSpan] {
+                      duration: Double,
+                      maxCoverage: Double = WindowHints.maxCoverage) -> [WindowSpan] {
         guard sourceSize.width > 0, sourceSize.height > 0, duration > 0 else { return [] }
         let source = CGRect(origin: .zero, size: sourceSize)
         let tol = jitter * Double(sourceSize.width)
@@ -59,7 +70,8 @@ enum WindowHints {
             begin = min(max(begin, 0), duration)
             let clippedEnd = min(max(end, 0), duration)
             guard clippedEnd > begin else { continue }
-            let rect = usable(line, display: display, sourceSize: sourceSize, source: source)
+            let rect = usable(line, display: display, sourceSize: sourceSize, source: source,
+                              maxCoverage: maxCoverage)
             // The same window, hardly moved: still the same span.
             if let last = pieces.last, last.id == line.id, abs(last.end - begin) < 1e-9,
                let a = last.rect, let b = rect,
@@ -107,10 +119,11 @@ enum WindowHints {
 
     /// The line's window in source pixels, or nil when it bounds nothing.
     private static func usable(_ line: WindowLine, display: DisplayInfo, sourceSize: CGSize,
-                               source: CGRect) -> CGRect? {
+                               source: CGRect, maxCoverage: Double) -> CGRect? {
         guard !line.isNone else { return nil }
         return usableRect(x: line.x, y: line.y, w: line.w, h: line.h,
-                          display: display, sourceSize: sourceSize, source: source)
+                          display: display, sourceSize: sourceSize, source: source,
+                          maxCoverage: maxCoverage)
     }
 
     private static func usableRect(x: Double, y: Double, w: Double, h: Double,

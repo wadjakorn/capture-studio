@@ -183,6 +183,7 @@ struct ZoomInspector: View {
         case .pointer: what = "With the pointer"
         case .holdWindow: what = "On the window (pointer elsewhere)"
         case .caret: what = "Following the text cursor"
+        case .typing: what = "On the text field (typing)"
         case .spot: what = "Fixed spot"
         }
         return "\(clock(p.begin)) – \(clock(p.end))   \(what) · \(formatScale(p.scale))"
@@ -565,6 +566,39 @@ struct ZoomInspector: View {
             } else {
                 note("The picture never shows past its own edge.")
             }
+            if model.zoomCropHidesRecording, selectedZoomShowsPastCrop(centred: centred) {
+                outsideCropPicker
+            }
+        }
+    }
+
+    /// Whether the selected block can show past the crop: it zooms out below 1×
+    /// (one level, or the bottom of its range) or keeps the pointer centred.
+    private func selectedZoomShowsPastCrop(centred: Bool) -> Bool {
+        guard let block = model.selectedZoomBlock else { return false }
+        let lowest = model.selectedZoomShowChoice == .spot
+            ? model.selectedZoomScale
+            : (block.auto?.min ?? model.selectedZoomScale)
+        return centred || lowest < 1 - 1e-4
+    }
+
+    /// Project-wide: what fills in around the crop when a zoom shows past it.
+    private var outsideCropPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Past the crop (all blocks)")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.top, 4)
+            Picker("Past the crop",
+                   selection: Binding(get: { model.zoomClipsToCrop },
+                                      set: { model.setZoomClipsToCrop($0) })) {
+                Text("Recording").tag(false)
+                Text("Background").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            note(model.zoomClipsToCrop
+                 ? "Zooming out shrinks the cropped picture, with the background around it."
+                 : "Zooming out brings back the parts of the recording the crop hides.")
         }
     }
 

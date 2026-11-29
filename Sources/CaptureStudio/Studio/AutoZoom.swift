@@ -66,6 +66,10 @@ struct AutoZoomConfig {
     /// Contiguous text-caret tracks from opt-in Accessibility (`elements.jsonl`),
     /// on the track's timeline. Substitutes for the mouse pointer in large fields.
     var caretTracks: [CaretTrack] = []
+    /// Where the frame stays while the user types (track timeline). The
+    /// followed pointer path already sits on these points; kept here so the
+    /// editor's summary can name those stretches.
+    var typingHolds: [TypingHold] = []
     /// Click timestamps on the track's timeline, used to hand camera control back
     /// from a paused text caret to the pointer when the user clicks.
     var clickTimes: [Double] = []
@@ -108,6 +112,7 @@ struct AutoZoomConfig {
         }
         c.clickedControls = ElementHints.collapsed(clickedControls, cuts: cuts)
         c.caretTracks = ElementHints.collapsed(caretTracks, cuts: cuts)
+        c.typingHolds = TypingHolds.collapsed(typingHolds, cuts: cuts)
         c.clickTimes = clickTimes.compactMap { TimelineCut.point($0, cuts: cuts) }
         c.discontinuities = AutoZoomTrack.collapsedCutTimes(cuts)
         return c

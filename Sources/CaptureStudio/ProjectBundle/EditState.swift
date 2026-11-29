@@ -984,6 +984,11 @@ struct EditState: Codable, Equatable {
     /// instead of a range (both set by "Use these settings for all blocks").
     var zoomDefaultShow: ZoomShow? = nil
     var zoomDefaultOneLevel: Bool? = nil
+    /// Cropped (cover) layouts: what shows past the crop when a zoom pulls
+    /// below 1× or keeps the pointer centred past the edge. false (the default,
+    /// and older bundles) = the rest of the recording comes back into view;
+    /// true = the cropped picture shrinks / moves with the background around it.
+    var zoomClipsToCrop: Bool = false
     /// Layout timeline. Empty = the whole clip uses `cameraHomeLayout`. Non-empty
     /// = each block sets the frame layout over its span; uncovered gaps render
     /// blank (black). Non-overlapping (a single layout at a time).
@@ -1029,6 +1034,7 @@ struct EditState: Codable, Equatable {
          zoomBlocks: [ZoomBlock] = [], zoomDefaultSensitivity: Double? = nil,
          zoomDefaultOverflow: Bool? = nil, zoomDefaultAuto: ZoomAutoScale? = nil,
          zoomDefaultShow: ZoomShow? = nil, zoomDefaultOneLevel: Bool? = nil,
+         zoomClipsToCrop: Bool = false,
          layoutBlocks: [LayoutBlock] = [],
          frameEnabled: Bool = false, frameCenterX: Double = 0.5,
          frameCenterY: Double = 0.5, frameWidth: Double = 0.6,
@@ -1074,6 +1080,7 @@ struct EditState: Codable, Equatable {
         self.zoomDefaultAuto = zoomDefaultAuto
         self.zoomDefaultShow = zoomDefaultShow
         self.zoomDefaultOneLevel = zoomDefaultOneLevel
+        self.zoomClipsToCrop = zoomClipsToCrop
         self.layoutBlocks = layoutBlocks
         self.frameEnabled = frameEnabled
         self.frameCenterX = frameCenterX
@@ -1138,6 +1145,7 @@ struct EditState: Codable, Equatable {
         zoomDefaultAuto = try c.decodeIfPresent(ZoomAutoScale.self, forKey: .zoomDefaultAuto)
         zoomDefaultShow = try c.decodeIfPresent(ZoomShow.self, forKey: .zoomDefaultShow)
         zoomDefaultOneLevel = try c.decodeIfPresent(Bool.self, forKey: .zoomDefaultOneLevel)
+        zoomClipsToCrop = try c.decodeIfPresent(Bool.self, forKey: .zoomClipsToCrop) ?? false
         layoutBlocks = try c.decodeIfPresent([LayoutBlock].self, forKey: .layoutBlocks) ?? []
         frameEnabled = try c.decodeIfPresent(Bool.self, forKey: .frameEnabled) ?? false
         frameCenterX = try c.decodeIfPresent(Double.self, forKey: .frameCenterX) ?? 0.5

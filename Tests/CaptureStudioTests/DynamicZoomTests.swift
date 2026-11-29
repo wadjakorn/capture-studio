@@ -532,13 +532,12 @@ import CoreGraphics
     private var config: AutoZoomSuggestConfig {
         var c = AutoZoomSuggestConfig(rampIn: 0.475, rampOut: 0.475)
         c.viewSize = hd
-        c.defaultScale = 2
         c.auto = ZoomAutoScale()
         c.show = .auto
         return c
     }
 
-    @Test func generatedFollowBlocksAreAutoAndTypingBlocksMatchTheirWindow() {
+    @Test func generatedBlocksAreAutoAndTypingMakesNoBlockOfItsOwn() {
         // A click outside the dialog first, so the run itself gets no scale.
         let activity = ZoomActivity(
             clicks: [ClickSample(t: 1, p: CGPoint(x: 1500, y: 900)),
@@ -548,12 +547,9 @@ import CoreGraphics
         let blocks = AutoZoomSuggester.suggest(
             activity: activity, cursorSamples: [], span: 0...60, sourceSize: hd, cuts: [],
             config: config, windows: [WindowSpan(begin: 1.8, end: 20, rect: dialog, id: 1)])
-        let follow = blocks.filter { ($0.mode ?? .follow) == .follow }
-        let typing = blocks.filter { $0.mode == .manual }
-        #expect(!follow.isEmpty && typing.count == 1)
-        #expect(follow.allSatisfy { $0.auto == ZoomAutoScale() && $0.show == .auto && $0.scale == nil })
-        #expect(typing[0].auto == nil)
-        #expect(typing[0].scale == 2.3)         // what the auto pieces around it take
+        #expect(!blocks.isEmpty)
+        #expect(blocks.allSatisfy { ($0.mode ?? .follow) == .follow })
+        #expect(blocks.allSatisfy { $0.auto == ZoomAutoScale() && $0.show == .auto && $0.scale == nil })
     }
 
     @Test func adaptiveAutoZoomStartsAtOneWithoutWindowAndCoversAppWindowPerBlock() {
@@ -606,15 +602,15 @@ import CoreGraphics
         #expect(mixedBlocks[0].auto?.min == 1.0)
         #expect(mixedBlocks[0].scale == 1.0)
 
-        // Typing inside a large window covers that window at 1.30x (not forced up to 1.5x).
+        // Typing inside a large window: one follow block covering that window at 1.30x.
         let typingActivity = ZoomActivity(
             clicks: [ClickSample(t: 11, p: CGPoint(x: 500, y: 400))],
             typing: [TimeSpan(begin: 11.5, end: 14.5)])
         let typingBlocks = AutoZoomSuggester.suggest(
             activity: typingActivity, cursorSamples: [], span: 0...20, sourceSize: hd, cuts: [],
             config: cfg, windows: [WindowSpan(begin: 10, end: 18, rect: largeWin, id: 1)])
-        let manual = typingBlocks.first { $0.mode == .manual }
-        #expect(manual?.scale == 1.3)
+        #expect(typingBlocks.count == 1 && typingBlocks[0].mode == nil)
+        #expect(typingBlocks[0].auto?.min == 1.3)
     }
 
     @Test func onlyThisBlockRespectsHowTheBlockWasSet() {

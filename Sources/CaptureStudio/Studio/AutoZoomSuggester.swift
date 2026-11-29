@@ -15,10 +15,6 @@ struct AutoZoomSuggestConfig {
     var preRollPad = 0.2
     /// A scroll burst at least this long means "show the whole page".
     var scrollSplit = 0.5
-    /// A typing burst at least this long holds the frame on the text field.
-    var typingMin = 1.0
-    /// How far back to look for the click that focused the text field.
-    var typingClickWindow = 10.0
     /// Shortest time at full zoom between the ramps.
     var minHold = 1.0
     /// How much source (px) the frame shows at 1× — needed to pick a scale from
@@ -32,12 +28,6 @@ struct AutoZoomSuggestConfig {
     /// Revealed content smaller than this fraction of the view on both axes
     /// does not set a scale.
     var minSubjectFrac = 0.1
-    /// The scale of blocks that get none of their own — needed to keep a typing
-    /// block's frame inside a small window. nil = not adjusted.
-    var defaultScale: Double? = nil
-    /// The scale every generated block will end up with regardless of what is
-    /// chosen here ("only this block" on a block with its own scale).
-    var fixedScale: Double? = nil
     /// Zoom range for the generated follow blocks. nil = one level.
     var auto: ZoomAutoScale? = nil
     /// When true (and `auto != nil`), each generated follow block starts its
@@ -69,11 +59,6 @@ enum AutoZoomSuggester {
     private struct Item {
         var begin: Double
         var end: Double
-        /// Set for typing bursts long enough to hold the frame: where to hold it
-        /// (normalized 0…1 of the source).
-        var hold: CGPoint?
-        /// The window that point is in (source px), if any.
-        var holdWindow: CGRect?
         /// Positions (source px) of the clicks this item stands for.
         var click: CGPoint?
         /// The window under that click, if any.
@@ -87,7 +72,6 @@ enum AutoZoomSuggester {
         var end: Double
         var firstActivity: Double
         var lastActivity: Double
-        var holds: [Item]
         var clicks: [Item] = []
         /// What the run was made from.
         var made = ZoomMade()
@@ -107,14 +91,12 @@ enum AutoZoomSuggester {
     /// - `wideMoments`: when the whole screen redrew. The zoom is out by then
     ///   and stays out for `minWide`, unless the user is mid-drag or mid-typing.
     /// - `windows`: the window under the pointer. A run whose clicks are all
-    ///   inside small windows gets the scale at which they fill the frame, and
-    ///   a typing block's frame is kept on its window.
+    ///   inside small windows gets the scale at which they fill the frame.
     static func suggest(activity: ZoomActivity, cursorSamples: [CursorSample],
                         span: ClosedRange<Double>, sourceSize: CGSize,
                         cuts: [Range<Double>], config: AutoZoomSuggestConfig,
                         reveals: [Reveal] = [], wideMoments: [Double] = [],
-                        windows: [WindowSpan] = [],
-                        caretTracks: [CaretTrack] = []) -> [ZoomBlock] {
+                        windows: [WindowSpan] = []) -> [ZoomBlock] {
         guard span.upperBound > span.lowerBound, sourceSize.width > 0, sourceSize.height > 0
         else { return [] }
         let lo = TimelineCut.map(span.lowerBound, cuts: cuts)
@@ -154,58 +136,11 @@ enum AutoZoomSuggester {
         for d in activity.drags {
             if let s = collapse(d) { items.append(Item(begin: s.begin, end: s.end, kind: .drag)) }
         }
-        let collapsedCarets = ElementHints.collapsed(caretTracks, cuts: cuts)
+        // Typing extends a run like any activity; where the frame sits while
+        // typing is the track's job (`TypingHolds`), so no block of its own.
         for typed in activity.typing {
             guard let s = collapse(typed) else { continue }
-            var item = Item(begin: s.begin, end: s.end, kind: .typing)
-            if s.length >= config.typingMin {
-                // Match against cut-collapsed caret tracks, preferring the track
-                // with the largest visible overlap with this typing stretch.
-                let matchedCaret: CaretTrack? = {
-                    var best: (track: CaretTrack, overlap: Double)?
-                    for tr in collapsedCarets
-                    where tr.span.end >= s.begin - 0.5 && tr.span.begin <= s.end + 0.5 {
-                        let ov = min(tr.span.end, s.end) - max(tr.span.begin, s.begin)
-                        if best == nil || ov > best!.overlap + 1e-9 {
-                            best = (tr, ov)
-                        }
-                    }
-                    return best?.track
-                }()
-                let view = config.viewSize ?? sourceSize
-                let estScale: Double = {
-                    if let f = config.fixedScale { return f }
-                    if let a = config.auto {
-                        let w = WindowHints.window(at: typed.begin, in: windows)
-                        return ZoomAutoScaler.fitScale(subject: w, view: view,
-                                                       min: a.min, max: a.max)
-                            ?? (a.min + a.max) / 2
-                    }
-                    return config.defaultScale ?? 2.0
-                }()
-                if let matchedCaret,
-                   ElementHints.shouldFollowCaret(matchedCaret, viewSize: view, scale: estScale) {
-                    item.hold = nil
-                } else if let field = matchedCaret?.field {
-                    let h = CGPoint(x: min(max(field.midX / sourceSize.width, 0), 1),
-                                    y: min(max(field.midY / sourceSize.height, 0), 1))
-                    item.hold = h
-                    let p = CGPoint(x: field.midX, y: field.midY)
-                    if let w = WindowHints.window(at: typed.begin, in: windows), w.contains(p) {
-                        item.holdWindow = w
-                    }
-                } else {
-                    item.hold = typingFocus(typed, activity: activity, cursorSamples: cursorSamples,
-                                            sourceSize: sourceSize, window: config.typingClickWindow)
-                    if let h = item.hold {
-                        let p = CGPoint(x: h.x * sourceSize.width, y: h.y * sourceSize.height)
-                        if let w = WindowHints.window(at: typed.begin, in: windows), w.contains(p) {
-                            item.holdWindow = w
-                        }
-                    }
-                }
-            }
-            items.append(item)
+            items.append(Item(begin: s.begin, end: s.end, kind: .typing))
         }
         // Whole-screen redraws: the zoom finishes ramping out one ramp after the
         // redraw starts and stays out for `minWide`. A redraw inside a drag or a
@@ -264,7 +199,6 @@ enum AutoZoomSuggester {
             guard end - begin >= config.minLength - 1e-9 else { continue }
 
             let run = Run(begin: begin, end: end, firstActivity: firstT, lastActivity: lastT,
-                          holds: cluster.filter { $0.hold != nil },
                           clicks: cluster.filter { $0.click != nil },
                           made: ZoomMade(clicks: cluster.filter { $0.kind == .click }.count,
                                          drags: cluster.filter { $0.kind == .drag }.count,
@@ -276,7 +210,6 @@ enum AutoZoomSuggester {
                !splitBetween(prev.lastActivity, run.firstActivity) {
                 runs[runs.count - 1].end = max(prev.end, run.end)
                 runs[runs.count - 1].lastActivity = max(prev.lastActivity, run.lastActivity)
-                runs[runs.count - 1].holds += run.holds
                 runs[runs.count - 1].clicks += run.clicks
                 runs[runs.count - 1].made.clicks += run.made.clicks
                 runs[runs.count - 1].made.drags += run.made.drags
@@ -333,46 +266,14 @@ enum AutoZoomSuggester {
             let clamped = min(max(fit, config.minScale), config.maxScale)
             return (clamped * 20).rounded() / 20
         }
-        /// A typing block's hold point, kept where a follow shot bound to the
-        /// same window would sit, so the frame does not shift when typing starts.
-        func boundedHold(_ item: Item, scale: Double?) -> CGPoint? {
-            guard let hold = item.hold else { return nil }
-            guard let window = item.holdWindow, let view = config.viewSize,
-                  let s = config.fixedScale ?? scale ?? config.defaultScale, s >= ZoomBlock.minScale
-            else { return hold }
-            let half = CGSize(width: view.width / (2 * s), height: view.height / (2 * s))
-            let free = CGRect(x: half.width, y: half.height,
-                              width: sourceSize.width - 2 * half.width,
-                              height: sourceSize.height - 2 * half.height)
-            let p = CGPoint(x: hold.x * sourceSize.width, y: hold.y * sourceSize.height)
-            let c = ZoomShotPlanner.clamp(
-                p, toReach: ZoomShotPlanner.boundedReach(free, to: window, half: half))
-            return CGPoint(x: min(max(c.x / sourceSize.width, 0), 1),
-                           y: min(max(c.y / sourceSize.height, 0), 1))
-        }
-
-        // --- Blocks: follow, with typing bursts held on the text field ---------
+        // --- Blocks ---------------------------------------------------------------
         var blocks: [ZoomBlock] = []
-        /// A typing block between auto blocks sits at the scale they take in
-        /// its window, so the zoom does not step out and back around it.
-        func typingScale(_ item: Item, run: Double?) -> Double? {
-            guard let auto = config.auto, config.fixedScale == nil,
-                  let window = item.holdWindow, let view = config.viewSize,
-                  window.width > 0, window.height > 0 else { return run }
-            let lo = config.adaptAutoMinToWindow ? 1.0 : auto.min
-            return ZoomAutoScaler.fitScale(subject: window, view: view,
-                                           min: lo, max: auto.max) ?? run
-        }
-        func emit(_ begin: Double, _ end: Double, hold: CGPoint?, scale: Double?, made: ZoomMade) {
+        func emit(_ begin: Double, _ end: Double, scale: Double?, made: ZoomMade) {
             // Back to master time, clamped into the requested span.
             let b = max(TimelineCut.unmap(begin, cuts: cuts), span.lowerBound)
             let e = min(TimelineCut.unmap(end, cuts: cuts), span.upperBound)
             guard e - b > 1e-6 else { return }
-            if let hold {
-                blocks.append(ZoomBlock(begin: b, end: e, scale: scale, mode: .manual,
-                                        focusX: Double(hold.x), focusY: Double(hold.y),
-                                        made: made))
-            } else if config.adaptAutoMinToWindow, let baseAuto = config.auto {
+            if config.adaptAutoMinToWindow, let baseAuto = config.auto {
                 let view = config.viewSize ?? sourceSize
                 let clicksInSpan: [(t: Double, hasWindow: Bool)] = activity.clicks
                     .filter { $0.t >= b - 1e-9 && $0.t <= e + 1e-9 }
@@ -394,29 +295,7 @@ enum AutoZoomSuggester {
             }
         }
         for run in runs {
-            let runScale = scale(for: run)
-            // (begin, end, hold, scale) pieces that tile the run exactly.
-            var pieces: [(Double, Double, CGPoint?, Double?)] = []
-            var cursor = run.begin
-            for item in run.holds.sorted(by: { $0.begin < $1.begin }) {
-                var tb = max(item.begin, cursor)
-                let te = min(item.end, run.end)
-                guard te - tb >= config.typingMin else { continue }
-                if tb - cursor >= ZoomTimeline.splitMinWidth {
-                    pieces.append((cursor, tb, nil, runScale))
-                } else {
-                    tb = cursor     // sliver before the burst: absorb it
-                }
-                let scale = typingScale(item, run: runScale)
-                pieces.append((tb, te, boundedHold(item, scale: scale), scale))
-                cursor = te
-            }
-            if run.end - cursor >= ZoomTimeline.splitMinWidth || pieces.isEmpty {
-                pieces.append((cursor, run.end, nil, runScale))
-            } else {
-                pieces[pieces.count - 1].1 = run.end   // sliver after: absorb it
-            }
-            for p in pieces { emit(p.0, p.1, hold: p.2, scale: p.3, made: run.made) }
+            emit(run.begin, run.end, scale: scale(for: run), made: run.made)
         }
         return blocks
     }
@@ -461,18 +340,6 @@ enum AutoZoomSuggester {
         return fits.min() ?? 1.0
     }
 
-    /// Where to hold the frame while typing: the click that focused the field if
-    /// there was one shortly before, else wherever the pointer was. Normalized.
-    private static func typingFocus(_ typed: TimeSpan, activity: ZoomActivity,
-                                    cursorSamples: [CursorSample], sourceSize: CGSize,
-                                    window: Double) -> CGPoint? {
-        let click = activity.clicks.last { $0.t <= typed.begin && $0.t >= typed.begin - window }
-        guard let p = click?.p ?? CursorOverlay.position(at: typed.begin, in: cursorSamples)?.p
-        else { return nil }
-        return CGPoint(x: min(max(p.x / sourceSize.width, 0), 1),
-                       y: min(max(p.y / sourceSize.height, 0), 1))
-    }
-
     // MARK: - Applying a result
 
     /// The time range `scope` covers; nil when `.block` names a block that is no
@@ -502,11 +369,7 @@ enum AutoZoomSuggester {
             let replaced = existing.first { $0.id == id }
             let inherited = generated.map { g -> ZoomBlock in
                 var b = g
-                // (A typing block made for an auto block keeps the scale chosen
-                // for its window — the auto pieces around it take the same.)
-                if !(g.mode == .manual && replaced?.auto != nil) {
-                    b.scale = replaced?.scale ?? g.scale
-                }
+                b.scale = replaced?.scale ?? g.scale
                 // A block the user has set up (what it shows, a range, a level
                 // of its own) keeps those choices; an untouched one takes what
                 // was generated.

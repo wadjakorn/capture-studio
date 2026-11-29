@@ -153,24 +153,20 @@ import CoreGraphics
         #expect(suggest(a).count == 1)
     }
 
-    @Test func typingBurstBecomesManualBlockOnPrecedingClick() {
+    @Test func typingBurstStaysInsideOneFollowBlock() {
         let a = ZoomActivity(clicks: [click(10)], typing: [TimeSpan(begin: 10.5, end: 13)])
         let blocks = suggest(a)
-        #expect(blocks.count == 3)
-        let typed = blocks.first { $0.begin <= 11.5 && 11.5 <= $0.end }
-        #expect(typed?.mode == .manual)
-        #expect(typed?.focusX == 0.5 && typed?.focusY == 0.5)
-        // The pieces tile one run: they touch.
-        for i in 1..<blocks.count { #expect(abs(blocks[i].begin - blocks[i - 1].end) < eps) }
-        #expect(blocks.filter { $0.mode == .manual }.count == 1)
+        // No block of its own: the run covers the typing, and says it had some.
+        #expect(blocks.count == 1)
+        #expect(blocks[0].mode == nil)
+        #expect(blocks[0].begin <= 10.5 && blocks[0].end >= 13)
+        #expect(blocks[0].made?.typing == true)
     }
 
-    @Test func typingWithoutRecentClickHoldsOnCursor() {
-        let cursor = [CursorSample(t: 0, p: CGPoint(x: 480, y: 270), cursor: "ibeam"),
-                      CursorSample(t: 60, p: CGPoint(x: 480, y: 270), cursor: "ibeam")]
+    @Test func typingAloneStillMakesABlock() {
         let a = ZoomActivity(typing: [TimeSpan(begin: 20, end: 23)])
-        let typed = suggest(a, cursor: cursor).first { $0.mode == .manual }
-        #expect(typed?.focusX == 0.25 && typed?.focusY == 0.25)
+        let blocks = suggest(a)
+        #expect(blocks.count == 1 && blocks[0].mode == nil)
     }
 
     @Test func shortTypingBurstStaysFollow() {

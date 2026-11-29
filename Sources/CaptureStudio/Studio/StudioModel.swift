@@ -223,6 +223,9 @@ final class StudioModel: ObservableObject {
     /// than a range; nil until "Use these settings for all blocks" is pressed.
     @Published private(set) var zoomDefaultShow: ZoomShow?
     @Published private(set) var zoomDefaultOneLevel: Bool?
+    /// Cropped layouts: past the crop, show the background (true) or the rest
+    /// of the recording (false). See `EditState.zoomClipsToCrop`.
+    @Published private(set) var zoomClipsToCrop = false
 
     /// Defaults for new/unset blocks: the app-wide ones, overridden by this
     /// project's follow settings.
@@ -277,7 +280,8 @@ final class StudioModel: ObservableObject {
                                             region: rects.frame ?? canvasRect)
         c.discontinuities = collapsedCutTimes
         c.reveals = zoomReveals
-        c.windows = zoomWindows
+        c.windows = framingWindows(view: c.viewSize)
+        c.typingHolds = zoomTypingHolds
         c.sceneWindows = sceneWindows
         c.appearances = zoomAppearances
         c.clickedControls = zoomClickedControls
@@ -743,6 +747,7 @@ final class StudioModel: ObservableObject {
         zoomDefaultAuto = edit.zoomDefaultAuto
         zoomDefaultShow = edit.zoomDefaultShow
         zoomDefaultOneLevel = edit.zoomDefaultOneLevel
+        zoomClipsToCrop = edit.zoomClipsToCrop
         layoutBlocks = edit.layoutBlocks.sorted { $0.begin < $1.begin }
         // Empty stays empty (uncut); a stored partition is renormalized onto
         // the current duration (which may have changed since it was saved).
@@ -885,6 +890,9 @@ final class StudioModel: ObservableObject {
             cursorSamples = []; clickSamples = []; zoomActivity = ZoomActivity()
             mouseDownTimes = []
             zoomWindows = []
+            zoomWindowsAll = []
+            zoomTypingHolds = []
+            zoomFollowSamples = []
             rawPointerWindowLines = []
             sceneWindows = []
             sceneWindowEvents = []
@@ -915,11 +923,14 @@ final class StudioModel: ObservableObject {
             rawPointerWindowLines = decoded.pointer
             zoomWindows = WindowHints.spans(lines: decoded.pointer, display: display,
                                             sourceSize: sourceSize, duration: dur)
+            zoomWindowsAll = WindowHints.spans(lines: decoded.pointer, display: display,
+                                               sourceSize: sourceSize, duration: dur,
+                                               maxCoverage: .infinity)
             sceneWindowEvents = decoded.scene
             // Use `maxCoverage: .infinity` for `sceneWindows` so explicitly picked
             // large/maximized windows (e.g. >85% of screen) stay framable.
             sceneWindows = decoded.scene.isEmpty
-                ? WindowHints.sceneSpansFromPointer(zoomWindows)
+                ? WindowHints.sceneSpansFromPointer(zoomWindowsAll)
                 : WindowHints.sceneSpans(events: decoded.scene, display: display,
                                          sourceSize: sourceSize, duration: dur,
                                          layers: 0...0, minStable: WindowHints.minStable,
@@ -936,6 +947,7 @@ final class StudioModel: ObservableObject {
         } else {
             rawPointerWindowLines = []
             zoomWindows = []
+            zoomWindowsAll = []
             sceneWindowEvents = []
             sceneWindows = []
             zoomAppearances = []
@@ -961,6 +973,9 @@ final class StudioModel: ObservableObject {
             zoomCaretTracks = []
             hasElementTyping = false
         }
+        zoomTypingHolds = TypingHolds.build(activity: zoomActivity, cursorSamples: cursorSamples,
+                                            caretTracks: zoomCaretTracks, sourceSize: sourceSize)
+        zoomFollowSamples = TypingHolds.followPath(cursorSamples, holds: zoomTypingHolds)
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
         }
@@ -1440,6 +1455,27 @@ final class StudioModel: ObservableObject {
     /// The window under the pointer, in master time (remapped inside
     /// `withCollapsedTimeline`). Empty for recordings without `windows.jsonl`.
     private var zoomWindows: [WindowSpan] = []
+    /// The same, keeping windows that fill (nearly) the whole recording.
+    private var zoomWindowsAll: [WindowSpan] = []
+    /// Where the frame stays while the user types, in master time (remapped
+    /// inside `withCollapsedTimeline`).
+    private var zoomTypingHolds: [TypingHold] = []
+    /// The pointer path auto zoom follows: `cursorSamples` with each typing
+    /// hold's span pinned to its point. The drawn cursor uses `cursorSamples`.
+    private var zoomFollowSamples: [CursorSample] = []
+
+    /// The windows auto zoom frames with. A window filling (nearly) the whole
+    /// recording bounds nothing when the picture shows the whole recording, so
+    /// it is left out — but when the picture is a crop much smaller than the
+    /// recording, such a window is far bigger than the picture and counts.
+    private var framingWindows: [WindowSpan] {
+        framingWindows(view: zoomTrackConfig(canvas: previewCanvasSize).viewSize)
+    }
+    private func framingWindows(view: CGSize?) -> [WindowSpan] {
+        guard let view else { return zoomWindows }
+        return WindowHints.showsWholeSource(view: view, sourceSize: sourceSize)
+            ? zoomWindows : zoomWindowsAll
+    }
     /// Raw 10 Hz pointer-window lines from `windows.jsonl` (master time),
     /// merged with `sceneWindowEvents` for exact playhead overlay geometry.
     private var rawPointerWindowLines: [WindowLine] = []
@@ -1570,7 +1606,6 @@ final class StudioModel: ObservableObject {
         let ramp = AutoZoomTrack.rampFor(autoZoomConfig.defaultSensitivity)
         var suggest = AutoZoomSuggestConfig(rampIn: ramp, rampOut: ramp)
         suggest.viewSize = zoomTrackConfig(canvas: previewCanvasSize).viewSize
-        suggest.defaultScale = autoZoomConfig.defaultScale
         // A range needs something to fit the zoom to.
         let canFit = hasWindowData || hasSceneWindowData || hasContentAnalysis
         suggest.auto = zoomDefaultOneLevel == true || !canFit
@@ -1578,8 +1613,6 @@ final class StudioModel: ObservableObject {
         suggest.adaptAutoMinToWindow = suggest.auto != nil && zoomDefaultAuto == nil
         suggest.show = zoomDefaultShow ?? .auto
         if case .block(let id) = scope, let b = zoomBlocks.first(where: { $0.id == id }) {
-            // Its own fixed scale is kept, so frame typing for that scale.
-            if b.auto == nil { suggest.fixedScale = b.scale }
             if let auto = b.auto {
                 suggest.auto = auto
                 suggest.adaptAutoMinToWindow = false
@@ -1589,7 +1622,7 @@ final class StudioModel: ObservableObject {
             activity: zoomActivity, cursorSamples: cursorSamples, span: span,
             sourceSize: sourceSize, cuts: TimelineSegments.cutRanges(segments),
             config: suggest, reveals: zoomReveals, wideMoments: zoomWideMoments,
-            windows: zoomWindows, caretTracks: zoomCaretTracks)
+            windows: framingWindows)
         guard let result = AutoZoomSuggester.resolve(existing: zoomBlocks, generated: generated,
                                                      scope: scope) else { return false }
         // Leave a block selected, so its settings are right there to adjust:
@@ -1716,11 +1749,11 @@ final class StudioModel: ObservableObject {
             else { return nil }
             span = collapsed
             now = TimelineCut.map(currentTime, cuts: previewCuts)
-            ptrSpans = WindowHints.collapsed(zoomWindows, cuts: previewCuts)
+            ptrSpans = WindowHints.collapsed(framingWindows, cuts: previewCuts)
         } else {
             span = (b.begin, b.end)
             now = currentTime
-            ptrSpans = zoomWindows
+            ptrSpans = framingWindows
         }
         guard span.begin <= now, now < span.end,
               let hit = ptrSpans.first(where: { $0.begin <= now && now < $0.end }),
@@ -1890,7 +1923,7 @@ final class StudioModel: ObservableObject {
         guard ZoomAutoScaler.expands(b) else { return level }
         let now = min(max(currentTime, b.begin), b.end - 1e-6)
         func shown(at t: Double) -> Double? {
-            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: cursorSamples,
+            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: zoomFollowSamples,
                                           sourceSize: sourceSize,
                                           config: zoomTrackConfig(canvas: previewCanvasSize))
             return ZoomAutoScaler.scale(at: t, in: x)
@@ -1925,11 +1958,11 @@ final class StudioModel: ObservableObject {
                 let clicksInSpan: [(t: Double, hasWindow: Bool)] = zoomActivity.clicks
                     .filter { $0.t >= b.begin - 1e-9 && $0.t <= b.end + 1e-9 }
                     .map { c in
-                        let hit = WindowHints.window(at: c.t, in: zoomWindows)?.contains(c.p) ?? false
+                        let hit = WindowHints.window(at: c.t, in: framingWindows)?.contains(c.p) ?? false
                         return (c.t, hit)
                     }
                 let coverMin = AutoZoomSuggester.windowCoverMin(
-                    for: b.begin...b.end, windows: zoomWindows, clicks: clicksInSpan,
+                    for: b.begin...b.end, windows: framingWindows, clicks: clicksInSpan,
                     viewSize: view, maxScale: ZoomAutoScale.defaultMax)
                 start = ZoomAutoScale(min: coverMin, max: max(ZoomAutoScale.defaultMax, coverMin))
                 if zoomBlocks[i].scale == nil { zoomBlocks[i].scale = coverMin }
@@ -1996,7 +2029,7 @@ final class StudioModel: ObservableObject {
         // it is made from.
         let cfg = zoomTrackConfig(canvas: previewCanvasSize)
         let key = ZoomStoryKey(id: b.id, blocks: zoomBlocks, cuts: previewCuts,
-                               canvas: previewCanvasSize, windows: zoomWindows.count,
+                               canvas: previewCanvasSize, windows: framingWindows.count,
                                sceneWindows: sceneWindows.count, reveals: zoomReveals.count,
                                appearances: zoomAppearances.count,
                                clickedControls: zoomClickedControls.count,
@@ -2007,7 +2040,7 @@ final class StudioModel: ObservableObject {
                                viewSize: cfg.viewSize ?? .zero,
                                contentRect: cfg.contentRect ?? .zero)
         if let cached = zoomStoryCache, cached.key == key { return cached.story }
-        let story = ZoomBlockSummary.story(of: b, in: zoomBlocks, cursor: cursorSamples,
+        let story = ZoomBlockSummary.story(of: b, in: zoomBlocks, cursor: zoomFollowSamples,
                                            sourceSize: sourceSize,
                                            config: cfg,
                                            cuts: previewCuts)
@@ -2389,7 +2422,7 @@ final class StudioModel: ObservableObject {
         // discontinuities) so the seeded point is exactly what is on screen.
         let sampled: (scale: CGFloat, focus: CGPoint, weight: CGFloat, overflow: Bool)
         func build() -> [ZoomKeyframe] {
-            AutoZoomTrack.build(blocks: zoomBlocks, cursorSamples: cursorSamples,
+            AutoZoomTrack.build(blocks: zoomBlocks, cursorSamples: zoomFollowSamples,
                                 sourceSize: sourceSize,
                                 config: zoomTrackConfig(canvas: renderSize))
         }
@@ -3210,6 +3243,20 @@ final class StudioModel: ObservableObject {
                                  centerX: cropCenterX, centerY: cropCenterY)
     }
 
+    /// The layout crops the recording (a cover aspect or a zoomed reframe), so
+    /// a zoom below 1× or past the edge has a choice of what fills in around
+    /// the crop (`zoomClipsToCrop`).
+    var zoomCropHidesRecording: Bool {
+        guard let crop = cropRectInSource else { return false }
+        return crop.width < sourceSize.width - 0.5 || crop.height < sourceSize.height - 0.5
+    }
+
+    func setZoomClipsToCrop(_ on: Bool) {
+        guard on != zoomClipsToCrop else { return }
+        applyOverlayChange { zoomClipsToCrop = on }
+        saveEdit()
+    }
+
     func setCropAspect(_ aspect: CropAspect) {
         cropAspect = aspect
         if !cropPannable { panVideoMode = false }
@@ -3466,6 +3513,7 @@ final class StudioModel: ObservableObject {
         // Background fill shows behind fit/template bars, outside a framing
         // window, behind camera-only layouts, and whenever zoom pulls below 1×
         // or overflows the picture edge.
+        layout.clipToCrop = zoomClipsToCrop && placement.fit == nil && zoomCropHidesRecording
         if placement.fit != nil || placement.frame != nil || showsCanvasBackground {
             layout.background = canvasBackground
             layout.backgroundBlurRadius = CGFloat(canvasBackgroundBlur) * canvas.width
@@ -3552,7 +3600,7 @@ final class StudioModel: ObservableObject {
         // exports always include the full zoom.
         if !zoomBlocks.isEmpty && (forExport || (!isPickingZoomWindow && !panVideoMode)) {
             overlay.autoZoom = AutoZoomTrack.build(blocks: zoomBlocks,
-                                                   cursorSamples: cursorSamples,
+                                                   cursorSamples: zoomFollowSamples,
                                                    sourceSize: sourceSize,
                                                    config: zoomTrackConfig(canvas: canvas))
         }
@@ -3750,6 +3798,7 @@ final class StudioModel: ObservableObject {
             zoomDefaultAuto: zoomDefaultAuto,
             zoomDefaultShow: zoomDefaultShow,
             zoomDefaultOneLevel: zoomDefaultOneLevel,
+            zoomClipsToCrop: zoomClipsToCrop,
             layoutBlocks: layoutBlocks,
             frameEnabled: frameEnabled,
             frameCenterX: frameCenterX,
@@ -3872,6 +3921,9 @@ final class StudioModel: ObservableObject {
         let snapClick = clickSamples
         let snapReveals = zoomReveals
         let snapWindows = zoomWindows
+        let snapWindowsAll = zoomWindowsAll
+        let snapTypingHolds = zoomTypingHolds
+        let snapFollow = zoomFollowSamples
         let snapSceneWindows = sceneWindows
         let snapAppearances = zoomAppearances
         let snapClickedControls = zoomClickedControls
@@ -3880,6 +3932,9 @@ final class StudioModel: ObservableObject {
         defer {
             zoomReveals = snapReveals
             zoomWindows = snapWindows
+            zoomWindowsAll = snapWindowsAll
+            zoomTypingHolds = snapTypingHolds
+            zoomFollowSamples = snapFollow
             sceneWindows = snapSceneWindows
             zoomAppearances = snapAppearances
             zoomClickedControls = snapClickedControls
@@ -3911,6 +3966,11 @@ final class StudioModel: ObservableObject {
         clickSamples = snapClick.compactMap { s in
             TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
         }
+        zoomFollowSamples = snapFollow.compactMap { s in
+            TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
+        }
+        zoomWindowsAll = WindowHints.collapsed(snapWindowsAll, cuts: cuts)
+        zoomTypingHolds = TypingHolds.collapsed(snapTypingHolds, cuts: cuts)
         var collapsedHints = AutoZoomConfig()
         collapsedHints.windows = snapWindows
         collapsedHints.sceneWindows = snapSceneWindows

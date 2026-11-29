@@ -38,47 +38,30 @@ struct ElementHintsTests {
         #expect(ZoomInspector.sources(.off, hasCaretTyping: true) == "clicks and typing")
     }
 
-    @Test func suggesterKeepsLargeFieldTypingAsFollowAndHoldsSmallFieldCentre() {
+    @Test func typingHoldsOnTheFieldCentreAndTheSuggesterMakesNoSpotBlock() {
         let cursor = stride(from: 0.0, through: 10.0, by: 0.25).map {
             CursorSample(t: $0, p: CGPoint(x: 1700, y: 100), cursor: "arrow")
         }
         let activity = ZoomActivity(typing: [TimeSpan(begin: 2.0, end: 5.0)])
         var suggest = AutoZoomSuggestConfig(rampIn: 0.35, rampOut: 0.35)
         suggest.viewSize = source
-        suggest.defaultScale = 2.0
-
-        // Large editor (1200x800 > 70% of 960x540 view at 2x) → stays .follow!
-        let largeTrack = CaretTrack(
-            span: TimeSpan(begin: 2.0, end: 5.0),
-            field: CGRect(x: 100, y: 100, width: 1200, height: 800),
-            samples: [
-                CursorSample(t: 2.0, p: CGPoint(x: 200, y: 200), cursor: "ibeam"),
-                CursorSample(t: 3.5, p: CGPoint(x: 300, y: 500), cursor: "ibeam"),
-                CursorSample(t: 5.0, p: CGPoint(x: 400, y: 780), cursor: "ibeam"),
-            ])
-        let largeBlocks = AutoZoomSuggester.suggest(
-            activity: activity, cursorSamples: cursor, span: 0...10, sourceSize: source,
-            cuts: [], config: suggest, caretTracks: [largeTrack])
-        #expect(!largeBlocks.isEmpty)
-        #expect(largeBlocks.allSatisfy { ($0.mode ?? .follow) == .follow })
-
-        // Small search box (240x36 < 70% of 960x540 view) → .manual aimed at field centre!
-        let smallField = CGRect(x: 600, y: 400, width: 240, height: 36)
-        let smallTrack = CaretTrack(
-            span: TimeSpan(begin: 2.0, end: 5.0),
-            field: smallField,
-            samples: [
-                CursorSample(t: 2.0, p: CGPoint(x: 620, y: 418), cursor: "ibeam"),
-                CursorSample(t: 3.5, p: CGPoint(x: 680, y: 418), cursor: "ibeam"),
-                CursorSample(t: 5.0, p: CGPoint(x: 740, y: 418), cursor: "ibeam"),
-            ])
-        let smallBlocks = AutoZoomSuggester.suggest(
-            activity: activity, cursorSamples: cursor, span: 0...10, sourceSize: source,
-            cuts: [], config: suggest, caretTracks: [smallTrack])
-        let manual = smallBlocks.first { $0.mode == .manual }
-        #expect(manual != nil)
-        #expect(abs((manual?.focusX ?? 0) - Double(smallField.midX / source.width)) < 1e-4)
-        #expect(abs((manual?.focusY ?? 0) - Double(smallField.midY / source.height)) < 1e-4)
+        for field in [CGRect(x: 100, y: 100, width: 1200, height: 800),   // large editor
+                      CGRect(x: 600, y: 400, width: 240, height: 36)] {   // search box
+            let track = CaretTrack(
+                span: TimeSpan(begin: 2.0, end: 5.0), field: field,
+                samples: [CursorSample(t: 2.0, p: CGPoint(x: field.minX + 20, y: field.minY + 18),
+                                       cursor: "ibeam")])
+            let blocks = AutoZoomSuggester.suggest(
+                activity: activity, cursorSamples: cursor, span: 0...10, sourceSize: source,
+                cuts: [], config: suggest)
+            #expect(!blocks.isEmpty)
+            #expect(blocks.allSatisfy { ($0.mode ?? .follow) == .follow })
+            // The hold is on the field's centre, not on the parked pointer.
+            let holds = TypingHolds.build(activity: activity, cursorSamples: cursor,
+                                          caretTracks: [track], sourceSize: source)
+            #expect(holds == [TypingHold(begin: 2, end: 5,
+                                         point: CGPoint(x: field.midX, y: field.midY))])
+        }
     }
 
     @Test func caretFollowsLineByLineHoldsWithoutWhipBackAndHandsBackOnPointerMove() {

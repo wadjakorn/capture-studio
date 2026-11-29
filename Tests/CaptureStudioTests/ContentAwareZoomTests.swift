@@ -232,9 +232,8 @@ import CoreGraphics
         a.typing = [TimeSpan(begin: 3, end: 6)]
         let blocks = suggest(a, reveals: [Reveal(t: 2, click: p,
                                                  rect: CGRect(x: 850, y: 450, width: 200, height: 200))])
-        #expect(blocks.count >= 2)
-        #expect(blocks.contains { $0.mode == .manual })
-        #expect(blocks.allSatisfy { $0.scale == 3.0 })
+        #expect(blocks.count == 1)
+        #expect(blocks.allSatisfy { $0.scale == 3.0 && $0.mode == nil })
     }
 
     @Test func noRevealsLeavesTheScaleUnset() {

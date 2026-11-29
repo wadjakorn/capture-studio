@@ -14,6 +14,8 @@ struct ZoomPhase: Equatable {
         case holdWindow
         /// Following the text cursor while typing in a large field.
         case caret
+        /// Holding on the text field while typing.
+        case typing
         /// A fixed spot placed by hand.
         case spot
     }
@@ -153,6 +155,33 @@ enum ZoomBlockSummary {
             }
             let readableCaret = withCaret.filter { $0.end - $0.begin >= shortest || $0.kind == .caret }
             if !readableCaret.isEmpty { phases = readableCaret }
+        }
+        // Mark stretches held on a text field while typing (the caret, when it
+        // is followed, says more and wins).
+        if !cfg.typingHolds.isEmpty {
+            var marked: [ZoomPhase] = []
+            for p in phases {
+                guard p.kind != .holdWindow, p.kind != .spot, p.kind != .caret else {
+                    marked.append(p)
+                    continue
+                }
+                var cur = p.begin
+                for h in cfg.typingHolds.sorted(by: { $0.begin < $1.begin })
+                where h.end > p.begin + 1e-9 && h.begin < p.end - 1e-9 {
+                    let a = max(h.begin, cur), b = min(h.end, p.end)
+                    guard b > a + 1e-9 else { continue }
+                    if a > cur + 1e-9 {
+                        marked.append(ZoomPhase(begin: cur, end: a, kind: p.kind, scale: p.scale))
+                    }
+                    marked.append(ZoomPhase(begin: a, end: b, kind: .typing, scale: p.scale))
+                    cur = b
+                }
+                if p.end > cur + 1e-9 {
+                    marked.append(ZoomPhase(begin: cur, end: p.end, kind: p.kind, scale: p.scale))
+                }
+            }
+            let readableTyping = marked.filter { $0.end - $0.begin >= shortest || $0.kind == .typing }
+            if !readableTyping.isEmpty { phases = readableTyping }
         }
         // What the picture can lean toward: clicks whose opened content fits
         // the view at the zoom of that moment, outside stretches fixed by a
