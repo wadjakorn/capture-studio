@@ -301,6 +301,25 @@ enum WindowHints {
         }
     }
 
+    /// `spans` with every stretch in `out` removed (a span straddling one is
+    /// split around it). Order kept.
+    static func cutting(_ spans: [WindowSpan], out: [TimeSpan]) -> [WindowSpan] {
+        guard !out.isEmpty else { return spans }
+        let holes = out.sorted { $0.begin < $1.begin }
+        return spans.flatMap { s -> [WindowSpan] in
+            var parts: [WindowSpan] = []
+            var t = s.begin
+            for h in holes where h.end > t + 1e-9 && h.begin < s.end - 1e-9 {
+                if h.begin > t + 1e-9 {
+                    parts.append(WindowSpan(begin: t, end: h.begin, rect: s.rect, id: s.id))
+                }
+                t = max(t, h.end)
+            }
+            if s.end > t + 1e-9 { parts.append(WindowSpan(begin: t, end: s.end, rect: s.rect, id: s.id)) }
+            return parts
+        }
+    }
+
     /// Scene window spans mapped onto the cut timeline.
     static func collapsed(_ spans: [SceneWindowSpan], cuts: [Range<Double>]) -> [SceneWindowSpan] {
         guard !cuts.isEmpty else { return spans }

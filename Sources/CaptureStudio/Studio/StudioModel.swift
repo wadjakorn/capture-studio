@@ -975,8 +975,11 @@ final class StudioModel: ObservableObject {
             zoomCaretTracks = []
             hasElementTyping = false
         }
-        zoomTypingHolds = TypingHolds.build(activity: zoomActivity, cursorSamples: cursorSamples,
-                                            caretTracks: zoomCaretTracks, sourceSize: sourceSize)
+        zoomTypingHolds = TypingHolds.withWindows(
+            TypingHolds.build(activity: zoomActivity, cursorSamples: cursorSamples,
+                              caretTracks: zoomCaretTracks, sourceSize: sourceSize),
+            sceneEvents: sceneWindowEvents, pointerLines: rawPointerWindowLines,
+            display: display, sourceSize: sourceSize, duration: dur)
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
         }
@@ -1924,10 +1927,9 @@ final class StudioModel: ObservableObject {
         let now = min(max(currentTime, b.begin), b.end - 1e-6)
         func shown(at t: Double) -> Double? {
             let cfg = zoomTrackConfig(canvas: previewCanvasSize)
-            let path = TypingHolds.zoomPath(raw: cursorSamples, holds: cfg.typingHolds,
-                                            blocks: zoomBlocks)
-            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: path,
-                                          sourceSize: sourceSize, config: cfg)
+            let f = cfg.following(blocks: zoomBlocks, raw: cursorSamples, sourceSize: sourceSize)
+            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: f.cursor,
+                                          sourceSize: sourceSize, config: f.config)
             return ZoomAutoScaler.scale(at: t, in: x)
         }
         // Work it out the way the preview does — on the cut timeline — so the

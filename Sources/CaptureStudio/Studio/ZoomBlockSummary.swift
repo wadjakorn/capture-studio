@@ -88,7 +88,7 @@ enum ZoomBlockSummary {
         func master(_ t: Double) -> Double { cuts.isEmpty ? t : TimelineCut.unmap(t, cuts: cuts) }
         // The path the blocks follow, worked out on this timeline as the
         // track builder does.
-        cursor = TypingHolds.zoomPath(raw: cursor, holds: cfg.typingHolds, blocks: blocks)
+        (cursor, cfg) = cfg.following(blocks: blocks, raw: cursor, sourceSize: sourceSize)
         let typingOn = block.effectiveFollowsTyping
         let fieldOnly = block.effectiveShow == .field
 

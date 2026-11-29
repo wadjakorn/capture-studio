@@ -70,6 +70,10 @@ struct AutoZoomConfig {
     /// followed pointer path already sits on these points; kept here so the
     /// editor's summary can name those stretches.
     var typingHolds: [TypingHold] = []
+    /// Filled in by `following(blocks:raw:sourceSize:)`: stretches where
+    /// `windows` holds the text field's window (the block keeps the frame on
+    /// the field), not the one under the pointer.
+    var fieldSpans: [TimeSpan] = []
     /// Click timestamps on the track's timeline, used to hand camera control back
     /// from a paused text caret to the pointer when the user clicks.
     var clickTimes: [Double] = []
@@ -137,10 +141,10 @@ enum AutoZoomTrack {
         guard !blocks.isEmpty else { return [] }
         // The pointer path each block follows (on the text field while typing,
         // where the block says so).
-        let cursorSamples = TypingHolds.zoomPath(raw: cursorSamples, holds: config.typingHolds,
-                                                 blocks: blocks)
+        let followed = config.following(blocks: blocks, raw: cursorSamples, sourceSize: sourceSize)
+        let cursorSamples = followed.cursor
         // Auto blocks become touching pieces with one scale each.
-        var config = config
+        var config = followed.config
         var blocks = blocks
         if blocks.contains(where: { ZoomAutoScaler.expands($0) }) {
             let x = ZoomAutoScaler.expand(blocks: blocks, cursor: cursorSamples,

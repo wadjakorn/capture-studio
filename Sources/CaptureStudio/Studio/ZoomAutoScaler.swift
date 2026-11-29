@@ -159,7 +159,7 @@ enum ZoomAutoScaler {
                                     into out: inout Expansion) {
         guard let first = group.first, let last = group.last else { return }
         // "The text field" frames like the pointer: the path it follows
-        // already sits on the field (`TypingHolds.zoomPath`).
+        // already sits on the field (`AutoZoomConfig.following`).
         let show: ZoomShow = first.effectiveShow == .field ? .pointer : first.effectiveShow
         let level = Swift.max(ZoomBlock.minScale, first.scale ?? config.defaultScale)
         let auto = first.auto.map {
@@ -206,13 +206,22 @@ enum ZoomAutoScaler {
         }
 
         // --- The window under the pointer, over the group -------------------------
-        struct Seg { var begin: Double; var end: Double; var id: Int; var rect: CGRect? }
+        // (While the block keeps the frame on a text field, the field's window:
+        // `field`, never a trip — the picture is where the typing is.)
+        struct Seg {
+            var begin: Double; var end: Double; var id: Int; var rect: CGRect?
+            var field = false
+        }
         var segs: [Seg] = []
         var t = g0
         for w in config.windows where w.end > g0 + 1e-9 && w.begin < g1 - 1e-9 {
             let a = Swift.max(w.begin, g0), b = Swift.min(w.end, g1)
             if a > t + 1e-9 { segs.append(Seg(begin: t, end: a, id: 0, rect: nil)) }
-            if b > a + 1e-9 { segs.append(Seg(begin: a, end: b, id: w.id, rect: clip(w.rect))) }
+            if b > a + 1e-9 {
+                let mid = (a + b) / 2
+                let field = config.fieldSpans.contains { $0.begin <= mid && mid < $0.end }
+                segs.append(Seg(begin: a, end: b, id: w.id, rect: clip(w.rect), field: field))
+            }
             t = Swift.max(t, b)
         }
         if g1 > t + 1e-9 { segs.append(Seg(begin: t, end: g1, id: 0, rect: nil)) }
@@ -426,7 +435,7 @@ enum ZoomAutoScaler {
         while k < segs.count {
             let s = segs[k]
             let isHome = home != nil && s.id == home && s.rect != nil
-            if isHome || home == nil {
+            if isHome || home == nil || (s.field && s.rect != nil) {
                 add(s.begin, s.end, s.rect)
                 marks.append((s.begin, s.end, contained && s.rect != nil ? .window : .pointer))
                 if let rect = s.rect {
@@ -437,10 +446,12 @@ enum ZoomAutoScaler {
             }
             // A trip away from the home window: every segment until it is back.
             var e = k
-            while e + 1 < segs.count, !(segs[e + 1].id == home && segs[e + 1].rect != nil) { e += 1 }
+            while e + 1 < segs.count, !(segs[e + 1].id == home && segs[e + 1].rect != nil),
+                  !(segs[e + 1].field && segs[e + 1].rect != nil) { e += 1 }
             let tripBegin = s.begin, tripEnd = segs[e].end
             let homeBefore = segs[..<k].last { $0.id == home && $0.rect != nil }?.rect
-            let comesBack = e + 1 < segs.count
+            // (A trip can end on the text field's window instead.)
+            let comesBack = e + 1 < segs.count && segs[e + 1].id == home
             let homeRect = homeBefore ?? (comesBack ? segs[e + 1].rect : nil)
 
             var trip: Trip

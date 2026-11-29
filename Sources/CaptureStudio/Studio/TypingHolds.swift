@@ -10,6 +10,18 @@ struct TypingHold: Equatable {
     var end: Double
     /// Where to keep the frame, in source pixels (top-left origin).
     var point: CGPoint
+    /// The window holding the field (scene window id) and its rect when the
+    /// burst began (see `TypingHolds.withWindows`). nil = not known.
+    var windowID: Int? = nil
+    var anchorRect: CGRect? = nil
+
+    /// The same hold over other times (keeps the point and the window).
+    func over(_ begin: Double, _ end: Double) -> TypingHold {
+        var h = self
+        h.begin = begin
+        h.end = end
+        return h
+    }
 }
 
 /// Pure: typing bursts → hold points, and the pointer path the zoom follows.
@@ -89,13 +101,21 @@ enum TypingHolds {
     static func zoomPath(raw: [CursorSample], holds: [TypingHold],
                          blocks: [ZoomBlock]) -> [CursorSample] {
         guard !holds.isEmpty, !raw.isEmpty else { return raw }
+        return pinned(raw, pins: pins(holds: holds, blocks: blocks))
+    }
+
+    /// Where the blocks keep the pointer on a field (see `zoomPath`):
+    /// non-overlapping, ascending. Each pin is a copy of its hold over the
+    /// pinned times, so it keeps the hold's window.
+    static func pins(holds: [TypingHold], blocks: [ZoomBlock]) -> [TypingHold] {
+        guard !holds.isEmpty else { return [] }
         let sortedHolds = holds.sorted { $0.begin < $1.begin }
         let follow = blocks.filter { ($0.mode ?? .follow) == .follow && $0.end > $0.begin }
             .sorted { $0.begin < $1.begin }
         func overlapping(_ a: Double, _ b: Double) -> [TypingHold] {
             sortedHolds.compactMap { h in
                 let lo = max(h.begin, a), hi = min(h.end, b)
-                return hi > lo + 1e-9 ? TypingHold(begin: lo, end: hi, point: h.point) : nil
+                return hi > lo + 1e-9 ? h.over(lo, hi) : nil
             }
         }
         var pins: [TypingHold] = []
@@ -116,16 +136,39 @@ enum TypingHolds {
             for (k, h) in inRun.enumerated() {
                 let a = k == 0 ? r0 : h.begin
                 let e = k + 1 < inRun.count ? inRun[k + 1].begin : r1
-                if e > a + 1e-9 { pins.append(TypingHold(begin: a, end: e, point: h.point)) }
+                if e > a + 1e-9 { pins.append(h.over(a, e)) }
             }
             i = j + 1
         }
-        return pinned(raw, pins: pins)
+        return pins.sorted { $0.begin < $1.begin }
+    }
+
+    /// Each hold with the window holding its field: the frontmost window at
+    /// the burst's start (real z order, moving rects interpolated) that
+    /// contains the hold point (master time). None → no window.
+    static func withWindows(_ holds: [TypingHold], sceneEvents: [SceneWindowEvent],
+                            pointerLines: [WindowLine], display: DisplayInfo,
+                            sourceSize: CGSize, duration: Double) -> [TypingHold] {
+        guard !sceneEvents.isEmpty || !pointerLines.isEmpty else { return holds }
+        return holds.map { h in
+            let wins = WindowHints.exactWindows(
+                at: h.begin, sceneEvents: sceneEvents, pointerLines: pointerLines,
+                display: display, sourceSize: sourceSize, duration: duration)
+            var out = h
+            if let w = wins.sorted(by: { $0.z < $1.z }).first(where: { $0.rect.contains(h.point) }) {
+                out.windowID = w.id
+                out.anchorRect = w.rect
+            } else {
+                out.windowID = nil
+                out.anchorRect = nil
+            }
+            return out
+        }
     }
 
     /// `samples` with the pointer on each pin's point over the pin's span
     /// (non-overlapping pins). A pin needs no raw sample inside it.
-    private static func pinned(_ samples: [CursorSample], pins: [TypingHold]) -> [CursorSample] {
+    static func pinned(_ samples: [CursorSample], pins: [TypingHold]) -> [CursorSample] {
         guard !pins.isEmpty, !samples.isEmpty else { return samples }
         let sorted = pins.sorted { $0.begin < $1.begin }
         var out: [CursorSample] = []
@@ -150,9 +193,77 @@ enum TypingHolds {
     static func collapsed(_ holds: [TypingHold], cuts: [Range<Double>]) -> [TypingHold] {
         guard !cuts.isEmpty else { return holds }
         return holds.compactMap { h in
-            TimelineCut.span(begin: h.begin, end: h.end, cuts: cuts).map {
-                TypingHold(begin: $0.begin, end: $0.end, point: h.point)
-            }
+            TimelineCut.span(begin: h.begin, end: h.end, cuts: cuts).map { h.over($0.begin, $0.end) }
         }
     }
+}
+
+extension AutoZoomConfig {
+    /// The pointer path the blocks follow and the config to frame it with —
+    /// the one entry for the track, the summary and the inspector level.
+    /// While a block keeps the frame on a text field the pointer counts as on
+    /// the field, and "the window" is the field's window (not the one under
+    /// the pointer): it bounds and sizes the frame there (`fieldSpans`). A
+    /// dragged window carries the field with it. Everything on one timeline.
+    func following(blocks: [ZoomBlock], raw: [CursorSample],
+                   sourceSize: CGSize) -> (cursor: [CursorSample], config: AutoZoomConfig) {
+        guard !typingHolds.isEmpty, !raw.isEmpty else { return (raw, self) }
+        let pins = TypingHolds.pins(holds: typingHolds, blocks: blocks)
+        guard !pins.isEmpty else { return (raw, self) }
+        let tol = CGFloat(WindowHints.jitter) * sourceSize.width
+        let sourceArea = Double(sourceSize.width * sourceSize.height)
+        let wholeShown = viewSize.map {
+            WindowHints.showsWholeSource(view: $0, sourceSize: sourceSize)
+        } ?? true
+        func bounds(_ r: CGRect) -> Bool {
+            !(wholeShown && Double(r.width * r.height) >= WindowHints.maxCoverage * sourceArea - 1e-6)
+        }
+        var points: [TypingHold] = []
+        var fieldWindows: [WindowSpan] = []
+        var replaced: [TimeSpan] = []
+        for pin in pins {
+            guard let id = pin.windowID, let anchor = pin.anchorRect else {
+                points.append(pin)
+                continue
+            }
+            let spans = sceneWindows
+                .filter { $0.id == id && $0.end > pin.begin + 1e-9 && $0.begin < pin.end - 1e-9 }
+                .sorted { $0.begin < $1.begin }
+            guard !spans.isEmpty else { points.append(pin); continue }
+            replaced.append(TimeSpan(begin: pin.begin, end: pin.end))
+            var t = pin.begin
+            var offset = CGSize.zero
+            func at(_ off: CGSize) -> CGPoint {
+                CGPoint(x: pin.point.x + off.width, y: pin.point.y + off.height)
+            }
+            for s in spans {
+                let a = max(s.begin, t), b = min(s.end, pin.end)
+                guard b > a + 1e-9 else { continue }
+                if a > t + 1e-9 { points.append(pin.over(t, a).moved(to: at(offset))) }
+                // The same size: the window moved, and the field with it. A
+                // union of a drag's positions is not a position.
+                if abs(s.rect.width - anchor.width) <= tol, abs(s.rect.height - anchor.height) <= tol {
+                    offset = CGSize(width: s.rect.minX - anchor.minX, height: s.rect.minY - anchor.minY)
+                }
+                let p = at(offset)
+                let clamped = CGPoint(x: min(max(p.x, s.rect.minX), s.rect.maxX),
+                                      y: min(max(p.y, s.rect.minY), s.rect.maxY))
+                points.append(pin.over(a, b).moved(to: clamped))
+                if bounds(s.rect) {
+                    fieldWindows.append(WindowSpan(begin: a, end: b, rect: s.rect, id: id))
+                }
+                t = b
+            }
+            if pin.end > t + 1e-9 { points.append(pin.over(t, pin.end).moved(to: at(offset))) }
+        }
+        var c = self
+        c.windows = WindowHints.cutting(windows, out: replaced) + fieldWindows
+        c.windows.sort { $0.begin < $1.begin }
+        c.fieldSpans = fieldWindows.map { TimeSpan(begin: $0.begin, end: $0.end) }
+        return (TypingHolds.pinned(raw, pins: points), c)
+    }
+}
+
+private extension TypingHold {
+    func moved(to p: CGPoint) -> TypingHold { var h = self; h.point = p; return h }
 }
