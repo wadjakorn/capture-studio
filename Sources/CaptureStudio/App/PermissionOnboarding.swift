@@ -16,11 +16,21 @@ enum PermissionOnboarding {
         }
 
         let hosting = NSHostingController(rootView: PermissionOnboardingView())
+        // Size the window from the content's preferred size only. The default
+        // options also pin the window's min/max content size to SwiftUI's
+        // during every constraint pass; when the rows change height while the
+        // window is laid out (a status refresh as the app activates), that
+        // re-dirties constraints in the same pass and AppKit throws ("more
+        // Update Constraints in Window passes than there are views") — a crash
+        // seen opening this window from the Dashboard.
+        hosting.sizingOptions = .preferredContentSize
         let window = NSWindow(contentViewController: hosting)
         window.identifier = windowID
         window.title = "Set Up Capture Studio"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
+        // Real size before centring (the window starts out tiny otherwise).
+        window.setContentSize(hosting.view.fittingSize)
         window.center()
 
         let newController = NSWindowController(window: window)
