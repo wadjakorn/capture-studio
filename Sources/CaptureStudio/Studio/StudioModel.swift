@@ -223,6 +223,8 @@ final class StudioModel: ObservableObject {
     /// than a range; nil until "Use these settings for all blocks" is pressed.
     @Published private(set) var zoomDefaultShow: ZoomShow?
     @Published private(set) var zoomDefaultOneLevel: Bool?
+    /// Whether new follow blocks hold on the text field while typing. nil = yes.
+    @Published private(set) var zoomDefaultFollowsTyping: Bool?
     /// Cropped layouts: past the crop, show the background (true) or the rest
     /// of the recording (false). See `EditState.zoomClipsToCrop`.
     @Published private(set) var zoomClipsToCrop = false
@@ -747,6 +749,7 @@ final class StudioModel: ObservableObject {
         zoomDefaultAuto = edit.zoomDefaultAuto
         zoomDefaultShow = edit.zoomDefaultShow
         zoomDefaultOneLevel = edit.zoomDefaultOneLevel
+        zoomDefaultFollowsTyping = edit.zoomDefaultFollowsTyping
         zoomClipsToCrop = edit.zoomClipsToCrop
         layoutBlocks = edit.layoutBlocks.sorted { $0.begin < $1.begin }
         // Empty stays empty (uncut); a stored partition is renormalized onto
@@ -892,7 +895,6 @@ final class StudioModel: ObservableObject {
             zoomWindows = []
             zoomWindowsAll = []
             zoomTypingHolds = []
-            zoomFollowSamples = []
             rawPointerWindowLines = []
             sceneWindows = []
             sceneWindowEvents = []
@@ -975,7 +977,6 @@ final class StudioModel: ObservableObject {
         }
         zoomTypingHolds = TypingHolds.build(activity: zoomActivity, cursorSamples: cursorSamples,
                                             caretTracks: zoomCaretTracks, sourceSize: sourceSize)
-        zoomFollowSamples = TypingHolds.followPath(cursorSamples, holds: zoomTypingHolds)
         if let video = mainVideoURL, let cached = bundle.loadChanges(for: video) {
             adoptContentAnalysis(cached)
         }
@@ -1366,6 +1367,7 @@ final class StudioModel: ObservableObject {
             // Once the project has settings of its own, new blocks start from them.
             if let oneLevel = zoomDefaultOneLevel {
                 added.blocks[i].show = zoomDefaultShow
+                added.blocks[i].followsTyping = zoomDefaultFollowsTyping
                 added.blocks[i].auto = oneLevel ? nil : (zoomDefaultAuto ?? ZoomAutoScale())
             }
         }
@@ -1389,6 +1391,7 @@ final class StudioModel: ObservableObject {
         let srcFollow = (src.mode ?? .follow) == .follow
         if fields.contains(.show), srcFollow {
             zoomDefaultShow = src.effectiveShow
+            zoomDefaultFollowsTyping = src.effectiveFollowsTyping ? nil : false
         }
         if fields.contains(.zoom) || fields.contains(.scale) {
             if srcFollow {
@@ -1460,10 +1463,6 @@ final class StudioModel: ObservableObject {
     /// Where the frame stays while the user types, in master time (remapped
     /// inside `withCollapsedTimeline`).
     private var zoomTypingHolds: [TypingHold] = []
-    /// The pointer path auto zoom follows: `cursorSamples` with each typing
-    /// hold's span pinned to its point. The drawn cursor uses `cursorSamples`.
-    private var zoomFollowSamples: [CursorSample] = []
-
     /// The windows auto zoom frames with. A window filling (nearly) the whole
     /// recording bounds nothing when the picture shows the whole recording, so
     /// it is left out — but when the picture is a crop much smaller than the
@@ -1612,6 +1611,7 @@ final class StudioModel: ObservableObject {
             ? nil : (zoomDefaultAuto ?? ZoomAutoScale())
         suggest.adaptAutoMinToWindow = suggest.auto != nil && zoomDefaultAuto == nil
         suggest.show = zoomDefaultShow ?? .auto
+        suggest.followsTyping = zoomDefaultFollowsTyping
         if case .block(let id) = scope, let b = zoomBlocks.first(where: { $0.id == id }) {
             if let auto = b.auto {
                 suggest.auto = auto
@@ -1923,9 +1923,11 @@ final class StudioModel: ObservableObject {
         guard ZoomAutoScaler.expands(b) else { return level }
         let now = min(max(currentTime, b.begin), b.end - 1e-6)
         func shown(at t: Double) -> Double? {
-            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: zoomFollowSamples,
-                                          sourceSize: sourceSize,
-                                          config: zoomTrackConfig(canvas: previewCanvasSize))
+            let cfg = zoomTrackConfig(canvas: previewCanvasSize)
+            let path = TypingHolds.zoomPath(raw: cursorSamples, holds: cfg.typingHolds,
+                                            blocks: zoomBlocks)
+            let x = ZoomAutoScaler.expand(blocks: zoomBlocks, cursor: path,
+                                          sourceSize: sourceSize, config: cfg)
             return ZoomAutoScaler.scale(at: t, in: x)
         }
         // Work it out the way the preview does — on the cut timeline — so the
@@ -1982,41 +1984,75 @@ final class StudioModel: ObservableObject {
 
     /// What the inspector's "Show" offers: the four follow framings and a
     /// fixed spot (manual).
-    enum ZoomShowChoice: Hashable { case auto, pointer, window, both, spot }
-
-    var selectedZoomShowChoice: ZoomShowChoice {
-        guard let b = selectedZoomBlock else { return .pointer }
-        if (b.mode ?? .follow) == .manual { return .spot }
-        switch b.effectiveShow {
-        case .auto: return .auto
-        case .pointer: return .pointer
-        case .window: return .window
-        case .both: return .both
-        }
+    /// The selected block follows something (false: a fixed spot).
+    var selectedZoomFollows: Bool {
+        (selectedZoomBlock?.mode ?? .follow) == .follow
     }
 
-    /// Change what the selected block shows. One undo step.
-    func setZoomShowChoice(_ choice: ZoomShowChoice) {
+    /// Follow, or hold a fixed spot. One undo step.
+    func setZoomFollows(_ on: Bool) {
         guard let id = selectedZoomBlockID,
               let i = zoomBlocks.firstIndex(where: { $0.id == id }),
-              choice != selectedZoomShowChoice else { return }
-        let show: ZoomShow
-        switch choice {
-        case .spot:
+              on != selectedZoomFollows else { return }
+        if !on {
             // Pin what it showed, for when it follows again.
             zoomBlocks[i].show = zoomBlocks[i].effectiveShow
             setZoomMode(.manual)
             return
-        case .auto: show = .auto
-        case .pointer: show = .pointer
-        case .window: show = .window
-        case .both: show = .both
         }
         if isPickingZoomWindow { cancelPickingZoomWindow() }
-        zoomBlocks[i].show = show
         zoomBlocks[i].mode = .follow
         applyVideoComposition()
         saveEdit()
+    }
+
+    /// The Show checkboxes of the selected block.
+    var selectedZoomShowTicks: ZoomShowTicks {
+        guard let b = selectedZoomBlock else {
+            return ZoomShowTicks(field: true, window: false, pointer: true)
+        }
+        return ZoomShowTicks(b, hasWindowData: hasWindowData)
+    }
+
+    /// Change what the selected block shows. Nothing ticked is refused. One
+    /// undo step.
+    func setZoomShowTicks(_ ticks: ZoomShowTicks) {
+        guard !ticks.isEmpty, let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }) else { return }
+        var b = zoomBlocks[i]
+        // Without window data a stored window choice reads as the pointer:
+        // start from that so the result matches what the boxes showed.
+        if !hasWindowData, [.window, .auto, .both].contains(b.effectiveShow) { b.show = .pointer }
+        let next = ticks.applied(to: b)
+        guard next != zoomBlocks[i] else { return }
+        if isPickingZoomWindow && !(next.effectiveShow == .window || next.effectiveShow == .both) {
+            cancelPickingZoomWindow()
+        }
+        zoomBlocks[i] = next
+        applyVideoComposition()
+        saveEdit()
+    }
+
+    /// Window + Pointer: keep both in the picture when the pointer leaves the
+    /// window (`.both`), rather than following it if it stays out (`.auto`).
+    var selectedZoomKeepsBoth: Bool { selectedZoomBlock?.effectiveShow == .both }
+
+    func setZoomKeepsBoth(_ on: Bool) {
+        guard let id = selectedZoomBlockID,
+              let i = zoomBlocks.firstIndex(where: { $0.id == id }),
+              [.auto, .both].contains(zoomBlocks[i].effectiveShow),
+              on != selectedZoomKeepsBoth else { return }
+        zoomBlocks[i].show = on ? .both : .auto
+        applyVideoComposition()
+        saveEdit()
+    }
+
+    /// The selected "Text field" only block has no typing to stay with (in
+    /// it or in the touching run of such blocks), so it follows the pointer.
+    var selectedZoomFieldHasNoTyping: Bool {
+        guard let b = selectedZoomBlock, b.effectiveShow == .field,
+              (b.mode ?? .follow) == .follow else { return false }
+        return selectedZoomStory?.phases.contains { $0.kind == .field || $0.kind == .typing } != true
     }
 
     /// What the selected block's picture does, stretch by stretch — worked out
@@ -2040,7 +2076,7 @@ final class StudioModel: ObservableObject {
                                viewSize: cfg.viewSize ?? .zero,
                                contentRect: cfg.contentRect ?? .zero)
         if let cached = zoomStoryCache, cached.key == key { return cached.story }
-        let story = ZoomBlockSummary.story(of: b, in: zoomBlocks, cursor: zoomFollowSamples,
+        let story = ZoomBlockSummary.story(of: b, in: zoomBlocks, cursor: cursorSamples,
                                            sourceSize: sourceSize,
                                            config: cfg,
                                            cuts: previewCuts)
@@ -2422,7 +2458,7 @@ final class StudioModel: ObservableObject {
         // discontinuities) so the seeded point is exactly what is on screen.
         let sampled: (scale: CGFloat, focus: CGPoint, weight: CGFloat, overflow: Bool)
         func build() -> [ZoomKeyframe] {
-            AutoZoomTrack.build(blocks: zoomBlocks, cursorSamples: zoomFollowSamples,
+            AutoZoomTrack.build(blocks: zoomBlocks, cursorSamples: cursorSamples,
                                 sourceSize: sourceSize,
                                 config: zoomTrackConfig(canvas: renderSize))
         }
@@ -3600,7 +3636,7 @@ final class StudioModel: ObservableObject {
         // exports always include the full zoom.
         if !zoomBlocks.isEmpty && (forExport || (!isPickingZoomWindow && !panVideoMode)) {
             overlay.autoZoom = AutoZoomTrack.build(blocks: zoomBlocks,
-                                                   cursorSamples: zoomFollowSamples,
+                                                   cursorSamples: cursorSamples,
                                                    sourceSize: sourceSize,
                                                    config: zoomTrackConfig(canvas: canvas))
         }
@@ -3798,6 +3834,7 @@ final class StudioModel: ObservableObject {
             zoomDefaultAuto: zoomDefaultAuto,
             zoomDefaultShow: zoomDefaultShow,
             zoomDefaultOneLevel: zoomDefaultOneLevel,
+            zoomDefaultFollowsTyping: zoomDefaultFollowsTyping,
             zoomClipsToCrop: zoomClipsToCrop,
             layoutBlocks: layoutBlocks,
             frameEnabled: frameEnabled,
@@ -3923,7 +3960,6 @@ final class StudioModel: ObservableObject {
         let snapWindows = zoomWindows
         let snapWindowsAll = zoomWindowsAll
         let snapTypingHolds = zoomTypingHolds
-        let snapFollow = zoomFollowSamples
         let snapSceneWindows = sceneWindows
         let snapAppearances = zoomAppearances
         let snapClickedControls = zoomClickedControls
@@ -3934,7 +3970,6 @@ final class StudioModel: ObservableObject {
             zoomWindows = snapWindows
             zoomWindowsAll = snapWindowsAll
             zoomTypingHolds = snapTypingHolds
-            zoomFollowSamples = snapFollow
             sceneWindows = snapSceneWindows
             zoomAppearances = snapAppearances
             zoomClickedControls = snapClickedControls
@@ -3964,9 +3999,6 @@ final class StudioModel: ObservableObject {
             TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
         }
         clickSamples = snapClick.compactMap { s in
-            TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
-        }
-        zoomFollowSamples = snapFollow.compactMap { s in
             TimelineCut.point(s.t, cuts: cuts).map { var c = s; c.t = $0; return c }
         }
         zoomWindowsAll = WindowHints.collapsed(snapWindowsAll, cuts: cuts)

@@ -37,6 +37,8 @@ struct AutoZoomSuggestConfig {
     var adaptAutoMinToWindow = false
     /// What the generated follow blocks show. nil = leave it unset.
     var show: ZoomShow? = nil
+    /// Whether they hold on the text field while typing. nil = yes.
+    var followsTyping: Bool? = nil
 
     var preRoll: Double { rampIn + preRollPad }
     /// Actions closer than this would leave an un-zoomed gap under `minWide`.
@@ -288,10 +290,14 @@ enum AutoZoomSuggester {
                                               fitReveals: baseAuto.fitReveals,
                                               fitAppearances: baseAuto.fitAppearances)
                 blocks.append(ZoomBlock(begin: b, end: e, scale: coverMin, auto: blockAuto,
-                                        show: config.show, made: made))
+                                        show: config.show,
+                                        followsTyping: config.show == .field ? nil : config.followsTyping,
+                                        made: made))
             } else {
                 blocks.append(ZoomBlock(begin: b, end: e, scale: scale, auto: config.auto,
-                                        show: config.show, made: made))
+                                        show: config.show,
+                                        followsTyping: config.show == .field ? nil : config.followsTyping,
+                                        made: made))
             }
         }
         for run in runs {
@@ -377,6 +383,7 @@ enum AutoZoomSuggester {
                     if r.show != nil || r.auto != nil || r.scale != nil {
                         b.auto = r.auto
                         b.show = r.effectiveShow
+                        b.followsTyping = r.followsTyping
                     }
                     b.windowIDs = r.windowIDs
                 }

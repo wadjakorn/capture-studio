@@ -135,6 +135,10 @@ enum AutoZoomTrack {
                       sourceSize: CGSize,
                       config: AutoZoomConfig = AutoZoomConfig()) -> [ZoomKeyframe] {
         guard !blocks.isEmpty else { return [] }
+        // The pointer path each block follows (on the text field while typing,
+        // where the block says so).
+        let cursorSamples = TypingHolds.zoomPath(raw: cursorSamples, holds: config.typingHolds,
+                                                 blocks: blocks)
         // Auto blocks become touching pieces with one scale each.
         var config = config
         var blocks = blocks
@@ -414,7 +418,8 @@ enum AutoZoomTrack {
                 }
                 lastAim = nil
             } else {
-                let caretSpans = config.caretTracks.isEmpty ? [] : ElementHints.activeCaretSpans(
+                let caretSpans = config.caretTracks.isEmpty || !block.effectiveFollowsTyping
+                    ? [] : ElementHints.activeCaretSpans(
                     tracks: config.caretTracks, viewSize: view, scale: geo.hold,
                     cursorSamples: cursorSamples, clickTimes: config.clickTimes,
                     sourceSize: sourceSize, blockBegin: block.begin, blockEnd: block.end,

@@ -74,28 +74,75 @@ enum TypingHolds {
     /// sitting on the hold point (samples at the hold's edges keep the moves
     /// in and out crisp). The drawn cursor keeps the raw samples.
     static func followPath(_ samples: [CursorSample], holds: [TypingHold]) -> [CursorSample] {
-        guard !holds.isEmpty, !samples.isEmpty else { return samples }
-        let sorted = holds.sorted { $0.begin < $1.begin }
+        pinned(samples, pins: holds)
+    }
+
+    /// The pointer path the zoom blocks follow, block by block:
+    /// - a follow block with "Text field" ticked sits on the field during
+    ///   each typing burst;
+    /// - a "Text field" only block (`.field`) sits on the field the whole
+    ///   time — the last one typed in, the next one before the first burst.
+    ///   Touching `.field` blocks count as one, so a split changes nothing.
+    ///   Without any typing in it, it goes with the pointer;
+    /// - "Text field" unticked, and fixed spots: the real pointer.
+    /// Everything on one timeline (the caller's).
+    static func zoomPath(raw: [CursorSample], holds: [TypingHold],
+                         blocks: [ZoomBlock]) -> [CursorSample] {
+        guard !holds.isEmpty, !raw.isEmpty else { return raw }
+        let sortedHolds = holds.sorted { $0.begin < $1.begin }
+        let follow = blocks.filter { ($0.mode ?? .follow) == .follow && $0.end > $0.begin }
+            .sorted { $0.begin < $1.begin }
+        func overlapping(_ a: Double, _ b: Double) -> [TypingHold] {
+            sortedHolds.compactMap { h in
+                let lo = max(h.begin, a), hi = min(h.end, b)
+                return hi > lo + 1e-9 ? TypingHold(begin: lo, end: hi, point: h.point) : nil
+            }
+        }
+        var pins: [TypingHold] = []
+        var i = 0
+        while i < follow.count {
+            let b = follow[i]
+            guard b.effectiveShow == .field else {
+                if b.effectiveFollowsTyping { pins += overlapping(b.begin, b.end) }
+                i += 1
+                continue
+            }
+            // A run of touching "Text field" only blocks.
+            var j = i
+            while j + 1 < follow.count, follow[j + 1].effectiveShow == .field,
+                  abs(follow[j + 1].begin - follow[j].end) < 1e-6 { j += 1 }
+            let r0 = b.begin, r1 = follow[j].end
+            let inRun = overlapping(r0, r1)
+            for (k, h) in inRun.enumerated() {
+                let a = k == 0 ? r0 : h.begin
+                let e = k + 1 < inRun.count ? inRun[k + 1].begin : r1
+                if e > a + 1e-9 { pins.append(TypingHold(begin: a, end: e, point: h.point)) }
+            }
+            i = j + 1
+        }
+        return pinned(raw, pins: pins)
+    }
+
+    /// `samples` with the pointer on each pin's point over the pin's span
+    /// (non-overlapping pins). A pin needs no raw sample inside it.
+    private static func pinned(_ samples: [CursorSample], pins: [TypingHold]) -> [CursorSample] {
+        guard !pins.isEmpty, !samples.isEmpty else { return samples }
+        let sorted = pins.sorted { $0.begin < $1.begin }
         var out: [CursorSample] = []
         out.reserveCapacity(samples.count + 2 * sorted.count)
         var h = 0
-        var i = 0
-        while i < samples.count {
-            let s = samples[i]
+        for s in samples {
             while h < sorted.count, sorted[h].end <= s.t { h += 1 }
-            guard h < sorted.count, sorted[h].begin <= s.t else {
-                out.append(s); i += 1; continue
-            }
-            let hold = sorted[h]
-            let name = s.cursor
-            out.append(CursorSample(t: hold.begin, p: hold.point, cursor: name))
-            while i < samples.count, samples[i].t < hold.end { i += 1 }
-            // Hold until its end, then the real pointer again.
-            out.append(CursorSample(t: max(hold.begin, hold.end - 1e-3), p: hold.point,
-                                    cursor: name))
-            h += 1
+            if h < sorted.count, sorted[h].begin <= s.t { continue }   // inside a pin
+            out.append(s)
         }
-        // Keep time order even if a hold began before an earlier sample.
+        for pin in sorted {
+            let name = (samples.last { $0.t <= pin.begin } ?? samples[0]).cursor
+            out.append(CursorSample(t: pin.begin, p: pin.point, cursor: name))
+            // Hold until its end, then the real pointer again.
+            out.append(CursorSample(t: max(pin.begin, pin.end - 1e-3), p: pin.point,
+                                    cursor: name))
+        }
         return out.sorted { $0.t < $1.t }
     }
 

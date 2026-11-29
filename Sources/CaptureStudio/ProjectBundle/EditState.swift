@@ -292,6 +292,10 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
     /// What a follow block keeps in the picture. nil = never chosen: see
     /// `effectiveShow`.
     var show: ZoomShow?
+    /// Whether a follow block holds on the text field while typing ("Text
+    /// field" ticked in Show). nil = yes. Implied by `show == .field`; see
+    /// `effectiveFollowsTyping`.
+    var followsTyping: Bool?
     /// Where this block came from. nil = not recorded (a project from before
     /// this was kept).
     var made: ZoomMade?
@@ -327,9 +331,15 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         show ?? (auto != nil ? .auto : .pointer)
     }
 
+    /// Whether the block frames the text field while typing (and follows the
+    /// text caret in a large field).
+    var effectiveFollowsTyping: Bool {
+        effectiveShow == .field || followsTyping != false
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, begin, end, scale, sensitivity, overflow, mode, focusX, focusY
-        case auto, show, made, windowID, windowIDs
+        case auto, show, followsTyping, made, windowID, windowIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -348,6 +358,7 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         // A project saved while this choice lived inside the range.
         if show == nil, let legacy = auto?.legacyShow { show = legacy }
         auto?.legacyShow = nil
+        followsTyping = try? c.decodeIfPresent(Bool.self, forKey: .followsTyping)
         made = try? c.decodeIfPresent(ZoomMade.self, forKey: .made)
         if let rawList = try? c.decodeIfPresent([Int].self, forKey: .windowIDs) {
             windowIDs = Self.cleanWindowIDs(rawList)
@@ -371,6 +382,7 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(focusY, forKey: .focusY)
         try c.encodeIfPresent(auto, forKey: .auto)
         try c.encodeIfPresent(show, forKey: .show)
+        if followsTyping == false { try c.encode(false, forKey: .followsTyping) }
         try c.encodeIfPresent(made, forKey: .made)
         if let ids = Self.cleanWindowIDs(windowIDs) {
             try c.encode(ids, forKey: .windowIDs)
@@ -381,8 +393,8 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
     init(id: UUID = UUID(), begin: Double, end: Double, scale: Double? = nil,
          sensitivity: Double? = nil, overflow: Bool? = nil,
          mode: ZoomMode? = nil, focusX: Double? = nil, focusY: Double? = nil,
-         auto: ZoomAutoScale? = nil, show: ZoomShow? = nil, made: ZoomMade? = nil,
-         windowID: Int? = nil, windowIDs: [Int]? = nil) {
+         auto: ZoomAutoScale? = nil, show: ZoomShow? = nil, followsTyping: Bool? = nil,
+         made: ZoomMade? = nil, windowID: Int? = nil, windowIDs: [Int]? = nil) {
         self.id = id
         self.begin = begin
         self.end = end
@@ -394,6 +406,7 @@ struct ZoomBlock: Codable, Equatable, Identifiable {
         self.focusY = focusY
         self.auto = auto
         self.show = show
+        self.followsTyping = followsTyping
         self.made = made
         if let windowIDs {
             self.windowIDs = Self.cleanWindowIDs(windowIDs)
@@ -443,6 +456,9 @@ enum ZoomShow: String, Codable, CaseIterable, Equatable {
     case window
     /// The window and the pointer: zoom out enough for both.
     case both
+    /// The text field only: held on the field while typing and on the last
+    /// field typed in between bursts (the pointer without any typing).
+    case field
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -984,6 +1000,8 @@ struct EditState: Codable, Equatable {
     /// instead of a range (both set by "Use these settings for all blocks").
     var zoomDefaultShow: ZoomShow? = nil
     var zoomDefaultOneLevel: Bool? = nil
+    /// Whether new follow blocks hold on the text field while typing. nil = yes.
+    var zoomDefaultFollowsTyping: Bool? = nil
     /// Cropped (cover) layouts: what shows past the crop when a zoom pulls
     /// below 1× or keeps the pointer centred past the edge. false (the default,
     /// and older bundles) = the rest of the recording comes back into view;
@@ -1034,6 +1052,7 @@ struct EditState: Codable, Equatable {
          zoomBlocks: [ZoomBlock] = [], zoomDefaultSensitivity: Double? = nil,
          zoomDefaultOverflow: Bool? = nil, zoomDefaultAuto: ZoomAutoScale? = nil,
          zoomDefaultShow: ZoomShow? = nil, zoomDefaultOneLevel: Bool? = nil,
+         zoomDefaultFollowsTyping: Bool? = nil,
          zoomClipsToCrop: Bool = false,
          layoutBlocks: [LayoutBlock] = [],
          frameEnabled: Bool = false, frameCenterX: Double = 0.5,
@@ -1080,6 +1099,7 @@ struct EditState: Codable, Equatable {
         self.zoomDefaultAuto = zoomDefaultAuto
         self.zoomDefaultShow = zoomDefaultShow
         self.zoomDefaultOneLevel = zoomDefaultOneLevel
+        self.zoomDefaultFollowsTyping = zoomDefaultFollowsTyping
         self.zoomClipsToCrop = zoomClipsToCrop
         self.layoutBlocks = layoutBlocks
         self.frameEnabled = frameEnabled
@@ -1145,6 +1165,7 @@ struct EditState: Codable, Equatable {
         zoomDefaultAuto = try c.decodeIfPresent(ZoomAutoScale.self, forKey: .zoomDefaultAuto)
         zoomDefaultShow = try c.decodeIfPresent(ZoomShow.self, forKey: .zoomDefaultShow)
         zoomDefaultOneLevel = try c.decodeIfPresent(Bool.self, forKey: .zoomDefaultOneLevel)
+        zoomDefaultFollowsTyping = try? c.decodeIfPresent(Bool.self, forKey: .zoomDefaultFollowsTyping)
         zoomClipsToCrop = try c.decodeIfPresent(Bool.self, forKey: .zoomClipsToCrop) ?? false
         layoutBlocks = try c.decodeIfPresent([LayoutBlock].self, forKey: .layoutBlocks) ?? []
         frameEnabled = try c.decodeIfPresent(Bool.self, forKey: .frameEnabled) ?? false
@@ -1169,5 +1190,49 @@ extension ProjectBundle {
             return EditState()
         }
         return edit
+    }
+}
+
+/// The Show checkboxes of a follow block — Text field / Window / Pointer —
+/// read from and written to `ZoomBlock.show` + `followsTyping`. Pure.
+struct ZoomShowTicks: Equatable {
+    var field: Bool
+    var window: Bool
+    var pointer: Bool
+
+    init(field: Bool, window: Bool, pointer: Bool) {
+        self.field = field
+        self.window = window
+        self.pointer = pointer
+    }
+
+    /// What `block` shows. Without window data a stored window choice has no
+    /// window to stay with, so it reads (and renders) as the pointer.
+    init(_ block: ZoomBlock, hasWindowData: Bool = true) {
+        let show = block.effectiveShow
+        field = block.effectiveFollowsTyping
+        let w = show == .window || show == .auto || show == .both
+        window = hasWindowData && w
+        pointer = show == .pointer || show == .auto || show == .both || (w && !hasWindowData)
+    }
+
+    var isEmpty: Bool { !field && !window && !pointer }
+    /// Exactly one box is ticked.
+    var onlyOne: Bool { [field, window, pointer].filter { $0 }.count == 1 }
+
+    /// `block` set to show these ticks. Window + Pointer keeps "keep both"
+    /// (`.both`) when the block had it, else "decide for me" (`.auto`).
+    /// Nothing ticked leaves it as it is.
+    func applied(to block: ZoomBlock) -> ZoomBlock {
+        guard !isEmpty else { return block }
+        var b = block
+        switch (window, pointer) {
+        case (true, true): b.show = block.effectiveShow == .both ? .both : .auto
+        case (true, false): b.show = .window
+        case (false, true): b.show = .pointer
+        case (false, false): b.show = .field
+        }
+        b.followsTyping = b.show == .field || field ? nil : false
+        return b
     }
 }

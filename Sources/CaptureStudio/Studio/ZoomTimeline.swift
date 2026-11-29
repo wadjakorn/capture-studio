@@ -116,6 +116,7 @@ enum ZoomTimeline {
             }
             if fields.contains(.show), srcFollow, dstFollow {
                 c.show = src.effectiveShow
+                c.followsTyping = src.effectiveFollowsTyping ? nil : false
             }
             if fields.contains(.zoom), srcFollow, dstFollow {
                 c.auto = src.auto

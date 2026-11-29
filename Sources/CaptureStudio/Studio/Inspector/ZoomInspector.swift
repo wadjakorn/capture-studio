@@ -22,8 +22,6 @@ struct ZoomInspector: View {
     @State private var applyMotion = true
     @State private var applyEdge = true
 
-    private typealias Choice = StudioModel.ZoomShowChoice
-
     private func runAutoZoom(_ scope: AutoZoomScope) {
         autoZoomFoundNothing = false
         autoZoomSkipped = false
@@ -184,6 +182,7 @@ struct ZoomInspector: View {
         case .holdWindow: what = "On the window (pointer elsewhere)"
         case .caret: what = "Following the text cursor"
         case .typing: what = "On the text field (typing)"
+        case .field: what = "On the last text field"
         case .spot: what = "Fixed spot"
         }
         return "\(clock(p.begin)) – \(clock(p.end))   \(what) · \(formatScale(p.scale))"
@@ -269,27 +268,71 @@ struct ZoomInspector: View {
     // MARK: - 1 Show
 
     private var showSection: some View {
-        let choice = model.selectedZoomShowChoice
+        let follows = model.selectedZoomFollows
+        let ticks = model.selectedZoomShowTicks
+        let show = model.selectedZoomBlock?.effectiveShow
         return VStack(alignment: .leading, spacing: 4) {
             heading("Show", "eye")
-            Menu {
-                showItem(.auto, "Decide for me")
-                showItem(.pointer, "The pointer")
-                showItem(.window, "The window")
-                showItem(.both, "Window and pointer")
-                Divider()
-                showItem(.spot, "A fixed spot")
-            } label: {
-                // The same symbol the block carries on the timeline.
-                Label(Self.title(choice), systemImage: Self.symbol(choice))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Picker("Show", selection: Binding(get: { follows },
+                                              set: { model.setZoomFollows($0) })) {
+                Text("Follow").tag(true)
+                Text("A fixed spot").tag(false)
             }
-            note(showHelp(choice))
-            if (choice == .window || choice == .both) && model.hasWindowData,
-               let block = model.selectedZoomBlock {
-                windowPickerRow(block)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if follows {
+                showTick("Text field", "character.cursor.ibeam", \.field, ticks)
+                showTick("Window", "macwindow", \.window, ticks)
+                    .disabled(!model.hasWindowData)
+                showTick("Pointer", "cursorarrow", \.pointer, ticks)
+                if ticks.window && ticks.pointer {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("When the pointer leaves the window:")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Picker("When the pointer leaves the window",
+                               selection: Binding(get: { model.selectedZoomKeepsBoth },
+                                                  set: { model.setZoomKeepsBoth($0) })) {
+                            Text("Follow it if it stays out").tag(false)
+                            Text("Keep both in the picture").tag(true)
+                        }
+                        .pickerStyle(.radioGroup)
+                        .labelsHidden()
+                    }
+                    .padding(.leading, 20)
+                }
+                note(showHelp(ticks, keepsBoth: model.selectedZoomKeepsBoth))
+                if ticks.field, let typingNote = Self.keyNote(model.keyData,
+                                                              hasCaretTyping: model.hasElementTyping) {
+                    note(typingNote)
+                } else if model.selectedZoomFieldHasNoTyping {
+                    note("No typing in this block, so it follows the pointer.")
+                }
+                if (show == .window || show == .both) && model.hasWindowData,
+                   let block = model.selectedZoomBlock {
+                    windowPickerRow(block)
+                }
+            } else {
+                note("Holds one framing. Drag the target on the canvas to place it. Split a block to hold only part of it.")
             }
         }
+    }
+
+    /// One Show checkbox. The only ticked one cannot be unticked.
+    @ViewBuilder
+    private func showTick(_ title: String, _ symbol: String,
+                          _ key: WritableKeyPath<ZoomShowTicks, Bool>,
+                          _ ticks: ZoomShowTicks) -> some View {
+        let only = ticks[keyPath: key] && ticks.onlyOne
+        Toggle(isOn: Binding(get: { ticks[keyPath: key] }, set: { on in
+            var t = ticks
+            t[keyPath: key] = on
+            model.setZoomShowTicks(t)
+        })) {
+            Label(title, systemImage: symbol)
+        }
+        .toggleStyle(.checkbox)
+        .disabled(only)
+        .help(only ? "Keep at least one ticked" : "")
     }
 
     @ViewBuilder
@@ -348,69 +391,44 @@ struct ZoomInspector: View {
         .padding(.top, 2)
     }
 
-    /// The window framings need window data; the rest always work.
-    private func needsWindowData(_ choice: Choice) -> Bool {
-        (choice == .window || choice == .both) && !model.hasWindowData
+    /// What the ticked combination does, in one or two sentences.
+    private func showHelp(_ t: ZoomShowTicks, keepsBoth: Bool) -> String {
+        var parts: [String] = []
+        if !model.hasWindowData {
+            parts.append("This recording has no window data (it was made with an earlier version), so there is no window to stay with.")
+        }
+        switch (t.window, t.pointer) {
+        case (true, true):
+            parts.append(keepsBoth
+                ? "Keeps the window and the pointer in the picture, zooming out when the pointer leaves the window."
+                : "Stays with the window you are working in. A short trip outside it zooms out to show both; a longer one follows the pointer.")
+        case (true, false):
+            parts.append("Stays on the window you spend the most time in during this block. The pointer may leave the picture.")
+        case (false, true):
+            parts.append("Follows the pointer wherever it goes.")
+        case (false, false):
+            parts.append("Stays on the text field: the one being typed in, and the last one between bursts of typing.")
+        }
+        if t.field && (t.window || t.pointer) {
+            parts.append("While you type, it holds on the text field.")
+        }
+        return parts.joined(separator: " ")
     }
 
-    private func showItem(_ choice: Choice, _ title: String) -> some View {
-        let missing = needsWindowData(choice)
-        return Button {
-            model.setZoomShowChoice(choice)
-        } label: {
-            let text = missing ? "\(title) — needs a recording made with this version" : title
-            if model.selectedZoomShowChoice == choice {
-                Label(text, systemImage: "checkmark")
-            } else {
-                Text(text)
-            }
-        }
-        .disabled(missing)
-    }
-
-    private static func symbol(_ choice: Choice) -> String {
-        switch choice {
-        case .auto: return "sparkles"
-        case .pointer: return "cursorarrow"
-        case .window: return "macwindow"
-        case .both: return "macwindow.and.cursorarrow"
-        case .spot: return "pin.fill"
-        }
-    }
-
-    private static func title(_ choice: Choice) -> String {
-        switch choice {
-        case .auto: return "Decide for me"
-        case .pointer: return "The pointer"
-        case .window: return "The window"
-        case .both: return "Window and pointer"
-        case .spot: return "A fixed spot"
-        }
-    }
-
-    private func showHelp(_ choice: Choice) -> String {
-        if needsWindowData(choice) || (choice == .auto && !model.hasWindowData) {
-            return "This recording has no window data (it was made with an earlier version), so there is no window to stay with: the picture goes with the pointer."
-        }
-        switch choice {
-        case .auto:
-            return "Stays with the window you are working in. A short trip outside it zooms out to show both; a longer one follows the pointer."
-        case .pointer:
-            return "Follows the pointer wherever it goes."
-        case .window:
-            return "Stays on the window you spend the most time in during this block. The pointer may leave the picture."
-        case .both:
-            return "Keeps the window and the pointer in the picture, zooming out when the pointer leaves the window."
-        case .spot:
-            return "Holds one framing. Drag the target on the canvas to place it. Split a block to hold only part of it."
-        }
+    /// The ticked combination, short (for "Apply to all blocks").
+    static func showSummary(_ t: ZoomShowTicks, keepsBoth: Bool) -> String {
+        var names: [String] = []
+        if t.field { names.append("Text field") }
+        if t.window { names.append("Window") }
+        if t.pointer { names.append(t.window && keepsBoth ? "Pointer (keep both)" : "Pointer") }
+        return names.joined(separator: " + ")
     }
 
     // MARK: - 2 Zoom
 
     @ViewBuilder
     private func zoomSection(_ block: ZoomBlock) -> some View {
-        let spot = model.selectedZoomShowChoice == .spot
+        let spot = !model.selectedZoomFollows
         // A range needs something to fit: window data, scene windows, or an analysed video.
         let nothingToFit = !model.hasWindowData && !model.hasSceneWindowData && !model.hasContentAnalysis
         let ranged = !spot && block.auto != nil
@@ -460,7 +478,7 @@ struct ZoomInspector: View {
                 if !model.hasContentAnalysis {
                     analyseRow("Needs the video analysed for what clicks open.")
                 }
-                let windowOnly = model.selectedZoomShowChoice == .window
+                let windowOnly = model.selectedZoomBlock?.effectiveShow == .window
                 inspectorToggleRow("Make room for things that appear",
                                    isOn: Binding(get: { auto.fitAppearances && model.hasSceneWindowData && !windowOnly },
                                                  set: { on in
@@ -534,7 +552,7 @@ struct ZoomInspector: View {
                 onEditingChanged: { editing in if !editing { model.commitZoomEdit() } }
             )
             .labelsHidden()
-            note(model.selectedZoomShowChoice == .spot
+            note(!model.selectedZoomFollows
                  ? "How quickly the picture zooms and moves to this spot."
                  : "Calm holds the picture longer and glides; snappy stays close to the pointer.")
         }
@@ -560,7 +578,7 @@ struct ZoomInspector: View {
             if held {
                 note("The window is kept in the picture, so the picture stops at its edge.")
             } else if centred {
-                note(model.selectedZoomShowChoice == .auto
+                note(model.selectedZoomBlock?.effectiveShow == .auto
                      ? "The pointer stays in the middle and the background shows past the edge. The picture is then not held to a window."
                      : "The pointer stays in the middle and the background shows past the edge.")
             } else {
@@ -576,7 +594,7 @@ struct ZoomInspector: View {
     /// (one level, or the bottom of its range) or keeps the pointer centred.
     private func selectedZoomShowsPastCrop(centred: Bool) -> Bool {
         guard let block = model.selectedZoomBlock else { return false }
-        let lowest = model.selectedZoomShowChoice == .spot
+        let lowest = !model.selectedZoomFollows
             ? model.selectedZoomScale
             : (block.auto?.min ?? model.selectedZoomScale)
         return centred || lowest < 1 - 1e-4
@@ -605,7 +623,7 @@ struct ZoomInspector: View {
     // MARK: - Apply to all blocks popover
 
     private func selectedApplyFields(for block: ZoomBlock) -> ZoomApplyFields {
-        let spot = model.selectedZoomShowChoice == .spot
+        let spot = !model.selectedZoomFollows
         let held = model.selectedZoomHoldsWindow
         var fields: ZoomApplyFields = []
         if !spot, applyShow { fields.insert(.show) }
@@ -622,8 +640,8 @@ struct ZoomInspector: View {
     }
 
     private func applyToAllPopover(_ block: ZoomBlock) -> some View {
-        let choice = model.selectedZoomShowChoice
-        let spot = choice == .spot
+        let spot = !model.selectedZoomFollows
+        let shows = block.effectiveShow
         let held = model.selectedZoomHoldsWindow
         let ranged = !spot && block.auto != nil
         let zoomDetail: String = {
@@ -651,7 +669,10 @@ struct ZoomInspector: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !spot {
-                    applyOptionRow("Show", detail: Self.title(choice), isOn: $applyShow)
+                    applyOptionRow("Show",
+                                   detail: Self.showSummary(model.selectedZoomShowTicks,
+                                                            keepsBoth: model.selectedZoomKeepsBoth),
+                                   isOn: $applyShow)
                 }
                 applyOptionRow("Zoom", detail: zoomDetail, isOn: $applyZoom)
                 applyOptionRow("Motion", detail: Self.motionLabel(model.selectedZoomSensitivity),
@@ -662,7 +683,7 @@ struct ZoomInspector: View {
                                    isOn: $applyEdge)
                 }
             }
-            Text(!spot && applyShow && (choice == .window || choice == .both)
+            Text(!spot && applyShow && (shows == .window || shows == .both)
                  ? "Updates matching defaults for new blocks. Picked windows stay per block."
                  : "Also updates matching defaults for new blocks.")
                 .font(.caption2).foregroundStyle(.secondary)

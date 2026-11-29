@@ -123,6 +123,7 @@ struct ZoomTimelineLane: View {
         case .pointer: return "cursorarrow"
         case .window: return "macwindow"
         case .both: return "macwindow.and.cursorarrow"
+        case .field: return "character.cursor.ibeam"
         }
     }
 

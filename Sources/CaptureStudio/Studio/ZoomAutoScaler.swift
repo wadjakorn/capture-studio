@@ -129,7 +129,8 @@ enum ZoomAutoScaler {
     /// one that shows more than the bare pointer. Anything else renders
     /// exactly as it is.
     static func expands(_ b: ZoomBlock) -> Bool {
-        (b.mode ?? .follow) == .follow && (b.auto != nil || b.effectiveShow != .pointer)
+        (b.mode ?? .follow) == .follow
+            && (b.auto != nil || !(b.effectiveShow == .pointer || b.effectiveShow == .field))
     }
 
     /// What a block asks for, with one zoom level read as the range `s…s`.
@@ -157,7 +158,9 @@ enum ZoomAutoScaler {
                                     sourceSize: CGSize, config: AutoZoomConfig,
                                     into out: inout Expansion) {
         guard let first = group.first, let last = group.last else { return }
-        let show = first.effectiveShow
+        // "The text field" frames like the pointer: the path it follows
+        // already sits on the field (`TypingHolds.zoomPath`).
+        let show: ZoomShow = first.effectiveShow == .field ? .pointer : first.effectiveShow
         let level = Swift.max(ZoomBlock.minScale, first.scale ?? config.defaultScale)
         let auto = first.auto.map {
             Settings(min: $0.min, max: $0.max, fitReveals: $0.fitReveals,
@@ -406,7 +409,7 @@ enum ZoomAutoScaler {
                             }
                         }
                     }
-                case .pointer, .auto:
+                case .pointer, .auto, .field:
                     for x in slices[si...se] {
                         add(x.begin, x.end, x.ptrSeg?.rect)
                         marks.append((x.begin, x.end,
@@ -442,7 +445,7 @@ enum ZoomAutoScaler {
 
             var trip: Trip
             switch auto.show {
-            case .pointer: trip = .pointer
+            case .pointer, .field: trip = .pointer
             case .both: trip = .both
             case .window: trip = .window
             case .auto:

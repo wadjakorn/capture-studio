@@ -16,6 +16,8 @@ struct ZoomPhase: Equatable {
         case caret
         /// Holding on the text field while typing.
         case typing
+        /// Staying on the last text field typed in ("the text field" only).
+        case field
         /// A fixed spot placed by hand.
         case spot
     }
@@ -84,6 +86,11 @@ enum ZoomBlockSummary {
             span = s
         }
         func master(_ t: Double) -> Double { cuts.isEmpty ? t : TimelineCut.unmap(t, cuts: cuts) }
+        // The path the blocks follow, worked out on this timeline as the
+        // track builder does.
+        cursor = TypingHolds.zoomPath(raw: cursor, holds: cfg.typingHolds, blocks: blocks)
+        let typingOn = block.effectiveFollowsTyping
+        let fieldOnly = block.effectiveShow == .field
 
         let x = ZoomAutoScaler.expand(blocks: blocks, cursor: cursor, sourceSize: sourceSize,
                                       config: cfg)
@@ -109,7 +116,7 @@ enum ZoomBlockSummary {
         // Mark stretches where the camera follows the text caret (same decision
         // helper `AutoZoomTrack.appendRun` uses).
         let view = cfg.viewSize ?? sourceSize
-        if !cfg.caretTracks.isEmpty {
+        if typingOn, !cfg.caretTracks.isEmpty {
             var withCaret: [ZoomPhase] = []
             for p in phases {
                 guard p.kind != .holdWindow && p.kind != .spot else {
@@ -158,29 +165,48 @@ enum ZoomBlockSummary {
         }
         // Mark stretches held on a text field while typing (the caret, when it
         // is followed, says more and wins).
-        if !cfg.typingHolds.isEmpty {
+        // "The text field" only: between bursts it stays on the last field —
+        // when the touching run of such blocks has any typing at all.
+        let between: ZoomPhase.Kind? = {
+            guard fieldOnly else { return nil }
+            let follow = blocks.filter { ($0.mode ?? .follow) == .follow }
+                .sorted { $0.begin < $1.begin }
+            guard let k = follow.firstIndex(where: { $0.id == block.id }) else { return nil }
+            var lo = k, hi = k
+            while lo > 0, follow[lo - 1].effectiveShow == .field,
+                  abs(follow[lo - 1].end - follow[lo].begin) < 1e-6 { lo -= 1 }
+            while hi + 1 < follow.count, follow[hi + 1].effectiveShow == .field,
+                  abs(follow[hi + 1].begin - follow[hi].end) < 1e-6 { hi += 1 }
+            let r0 = follow[lo].begin, r1 = follow[hi].end
+            return cfg.typingHolds.contains { $0.end > r0 + 1e-9 && $0.begin < r1 - 1e-9 }
+                ? .field : nil
+        }()
+        if typingOn, !cfg.typingHolds.isEmpty {
             var marked: [ZoomPhase] = []
             for p in phases {
                 guard p.kind != .holdWindow, p.kind != .spot, p.kind != .caret else {
                     marked.append(p)
                     continue
                 }
+                let rest = between ?? p.kind
                 var cur = p.begin
                 for h in cfg.typingHolds.sorted(by: { $0.begin < $1.begin })
                 where h.end > p.begin + 1e-9 && h.begin < p.end - 1e-9 {
                     let a = max(h.begin, cur), b = min(h.end, p.end)
                     guard b > a + 1e-9 else { continue }
                     if a > cur + 1e-9 {
-                        marked.append(ZoomPhase(begin: cur, end: a, kind: p.kind, scale: p.scale))
+                        marked.append(ZoomPhase(begin: cur, end: a, kind: rest, scale: p.scale))
                     }
                     marked.append(ZoomPhase(begin: a, end: b, kind: .typing, scale: p.scale))
                     cur = b
                 }
                 if p.end > cur + 1e-9 {
-                    marked.append(ZoomPhase(begin: cur, end: p.end, kind: p.kind, scale: p.scale))
+                    marked.append(ZoomPhase(begin: cur, end: p.end, kind: rest, scale: p.scale))
                 }
             }
-            let readableTyping = marked.filter { $0.end - $0.begin >= shortest || $0.kind == .typing }
+            let readableTyping = marked.filter {
+                $0.end - $0.begin >= shortest || $0.kind == .typing || $0.kind == .field
+            }
             if !readableTyping.isEmpty { phases = readableTyping }
         }
         // What the picture can lean toward: clicks whose opened content fits
