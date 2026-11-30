@@ -64,9 +64,33 @@ enum InputMonitoring {
     }
 
     /// Shows the system prompt the first time; later calls just report.
+    /// Also makes sure macOS lists the app under Input Monitoring.
     @discardableResult
     static func request() -> Bool {
-        IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+        let granted = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+        if !granted { registerWithSystem() }
+        return granted
+    }
+
+    /// `IOHIDRequestAccess` is a no-op once macOS holds any decision — after
+    /// a Deny, a TCC reset, or a re-signed build — and then the app may be
+    /// missing from System Settings → Input Monitoring, leaving the user to
+    /// find it with "+". An actual attempt to listen to key events is what
+    /// makes macOS (re)list the app with its switch off. The tap is never
+    /// added to a run loop and is torn down at once, so no event is read.
+    static func registerWithSystem() {
+        _ = CGRequestListenEventAccess()
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, _, event, _ in Unmanaged.passUnretained(event) },
+            userInfo: nil
+        ) {
+            CFMachPortInvalidate(tap)
+        }
     }
 
     /// Requests access first when not granted (so macOS registers the app in

@@ -485,12 +485,20 @@ struct RecorderMenuView: View {
                             Button("Allow…") { allowKeyPresses() }
                                 .controlSize(.small)
                         }
-                        // Once macOS has a "no" on record it never asks again,
-                        // and the app may not be in the list to switch on.
+                        // Once macOS has a "no" on record it never asks again:
+                        // the switch is flipped in System Settings ("Allow…"
+                        // re-lists the app there), and macOS only applies it
+                        // to a fresh launch.
                         if keyPermission == .denied {
-                            Text("macOS won't ask again. In System Settings → Input Monitoring, switch on Capture Studio — or, if it isn't listed, click + and choose it. Then quit and reopen Capture Studio.")
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 6) {
+                                Text("In System Settings → Input Monitoring, switch on Capture Studio, then relaunch.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button("Relaunch") { AppRelauncher.relaunch() }
+                                    .controlSize(.small)
+                                    .disabled(!AppRelauncher.isSafe(state: session.state))
+                            }
                         }
                     }
                 }
