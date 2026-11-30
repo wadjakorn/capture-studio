@@ -16,21 +16,27 @@ enum PermissionOnboarding {
         }
 
         let hosting = NSHostingController(rootView: PermissionOnboardingView())
-        // Size the window from the content's preferred size only. The default
-        // options also pin the window's min/max content size to SwiftUI's
-        // during every constraint pass; when the rows change height while the
-        // window is laid out (a status refresh as the app activates), that
-        // re-dirties constraints in the same pass and AppKit throws ("more
-        // Update Constraints in Window passes than there are views") — a crash
-        // seen opening this window from the Dashboard.
-        hosting.sizingOptions = .preferredContentSize
+        // Never let SwiftUI drive the window's size. With any sizing option
+        // on, AppKit asks for `preferredContentSize` inside the window's
+        // Update Constraints pass; when a permission status changes during
+        // that pass (the TCC prompt deactivates/reactivates the app right
+        // after "Allow"), the new size re-dirties constraints in the same
+        // pass and AppKit throws ("more Update Constraints in Window passes
+        // than there are views") — the crash in 0.4.0/0.4.1. The view keeps a
+        // constant height (see `hint`), so a one-time size is enough.
+        hosting.sizingOptions = []
         let window = NSWindow(contentViewController: hosting)
         window.identifier = windowID
         window.title = "Set Up Capture Studio"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
-        // Real size before centring (the window starts out tiny otherwise).
-        window.setContentSize(hosting.view.fittingSize)
+        // Real size before centring. Measure through SwiftUI directly:
+        // with `sizingOptions = []` the hosting view reports no fitting size
+        // (0×0 — an invisible window).
+        window.setContentSize(hosting.sizeThatFits(in: CGSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )))
         window.center()
 
         let newController = NSWindowController(window: window)
@@ -114,7 +120,7 @@ struct PermissionOnboardingView: View {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 620)
     }
 
     private func permissionRow(_ row: Row) -> some View {
@@ -126,18 +132,30 @@ struct PermissionOnboardingView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.kind.title).font(.body.weight(.medium))
                 Text(row.detail).font(.caption).foregroundStyle(.secondary)
-                if row.kind == .screenRecording, status == .denied {
-                    Text("After allowing, relaunch Capture Studio so macOS applies it.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if row.kind == .screenRecording {
+                    hint("After allowing, relaunch Capture Studio so macOS applies it.",
+                         visible: status == .denied)
                 }
-                if row.kind == .localNetwork, status == .unknown {
-                    Text("macOS asks the first time Capture Studio looks for your phone.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if row.kind == .localNetwork {
+                    hint("macOS asks the first time Capture Studio looks for your phone.",
+                         visible: status == .unknown)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
+            // Fixed width: the text column (and so its wrapping and the
+            // window's height) must not change as the buttons change.
             action(for: row.kind, status: status)
+                .frame(width: 190, alignment: .trailing)
         }
+    }
+
+    /// Status hints always take their line so the window's height never
+    /// changes with permission state (the window is sized once).
+    private func hint(_ text: String, visible: Bool) -> some View {
+        Text(text)
+            .font(.caption).foregroundStyle(.secondary)
+            .opacity(visible ? 1 : 0)
+            .accessibilityHidden(!visible)
     }
 
     @ViewBuilder
