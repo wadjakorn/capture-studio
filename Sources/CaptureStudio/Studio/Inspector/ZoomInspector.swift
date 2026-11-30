@@ -70,8 +70,8 @@ struct ZoomInspector: View {
 
     /// Why this clip has no typing to zoom on, and the way out — nil when it has.
     static func keyNote(_ keys: KeyData, hasCaretTyping: Bool = false) -> String? {
-        // Keep the `.noPermission` Input Monitoring warning visible even if
-        // Accessibility caret typing exists, since the user explicitly asked to
+        // Keep the `.noPermission` warning visible even if Accessibility
+        // caret typing exists, since the user explicitly asked to
         // record key presses.
         if hasCaretTyping && keys != .noPermission { return nil }
         switch keys {
@@ -80,7 +80,7 @@ struct ZoomInspector: View {
         case .off:
             return "Key presses were not recorded for this clip, so Auto zoom works from clicks alone. To zoom on typing too, tick Record key presses before recording."
         case .noPermission:
-            return "Key presses could not be recorded for this clip: Input Monitoring was not allowed. Auto zoom works from clicks alone. Allow it from the recorder's Record key presses row, then record again."
+            return "Key presses could not be recorded for this clip: permission was not allowed at the time. Auto zoom works from clicks alone. Allow it from the recorder's Record key presses row, then record again."
         case .none:
             return "This clip has no key presses recorded, so Auto zoom works from clicks alone. To zoom on typing too, tick Record key presses before recording."
         }

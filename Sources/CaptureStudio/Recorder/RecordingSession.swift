@@ -997,7 +997,7 @@ final class RecordingSession: ObservableObject {
         if !armedMain.isCamera {
             // Read here, never requested here: nothing prompts while recording.
             let keys = KeyCapture.mode(wanted: AppSettings.recordKeyPresses,
-                                       permission: InputMonitoring.status(), cameraMain: false)
+                                       permission: AccessibilityPermission.status(), cameraMain: false)
             keyCapture = keys
             eventTracker.start(recordKeys: keys == .on)
             let elems = ElementCapture.mode(wanted: AppSettings.recordElements,

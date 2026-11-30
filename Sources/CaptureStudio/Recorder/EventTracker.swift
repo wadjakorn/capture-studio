@@ -28,7 +28,7 @@ final class EventTracker {
         CMClockGetTime(CMClockGetHostTimeClock()).seconds
     }
 
-    /// `recordKeys`: the user ticked "Record key presses" and Input Monitoring
+    /// `recordKeys`: the user ticked "Record key presses" and Accessibility
     /// is allowed (see `KeyCapture`). Otherwise no key monitor of any kind is
     /// registered — not the global one, and not the local one that would see
     /// keys typed in our own windows without any permission.

@@ -22,10 +22,11 @@ enum ElementCapture: String, Codable, Equatable, Sendable {
     }
 }
 
-/// Optional Accessibility permission helper — mirrors `InputMonitoring` in
-/// `KeyCapture.swift`. Requested ONLY when the user opts in via the recorder
-/// popup toggle or its Allow button; never prompted during arming or recording,
-/// and never blocks recording from starting.
+/// Optional Accessibility permission helper. Gates both "Record key presses"
+/// (the global `.keyDown` NSEvent monitor needs Accessibility trust, not Input
+/// Monitoring) and "Record clicked controls & text cursor". Requested ONLY when
+/// the user opts in via a recorder popup toggle or its Allow button; never
+/// prompted during arming or recording, and never blocks recording from starting.
 enum AccessibilityPermission {
     /// Pure mapping from trust state + whether we have asked once (AX has no
     /// separate not-determined API). Unit-tested.
@@ -38,8 +39,24 @@ enum AccessibilityPermission {
         status(trusted: AXIsProcessTrusted(), requested: AppSettings.accessibilityRequested)
     }
 
-    static func allowAction(for status: PermissionStatus) -> InputMonitoring.AllowAction {
-        InputMonitoring.allowAction(for: status)
+    /// What clicking "Allow…" should do for a given status. Pure — unit-tested.
+    /// Always request when not granted so macOS prompts or lists the app; also
+    /// open System Settings once a decision exists, since the prompt is then a
+    /// no-op.
+    struct AllowAction: Equatable, Sendable {
+        let request: Bool
+        let openSettings: Bool
+    }
+
+    static func allowAction(for status: PermissionStatus) -> AllowAction {
+        switch status {
+        case .granted:
+            return AllowAction(request: false, openSettings: false)
+        case .notDetermined:
+            return AllowAction(request: true, openSettings: false)
+        case .denied, .unknown:
+            return AllowAction(request: true, openSettings: true)
+        }
     }
 
     /// Shows the system Accessibility prompt (and registers the app in System

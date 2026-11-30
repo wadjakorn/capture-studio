@@ -1,6 +1,5 @@
 import Testing
 import Foundation
-import IOKit.hid
 @testable import CaptureStudio
 
 /// Key presses are recorded only when the user asked for it and macOS allows
@@ -16,19 +15,6 @@ import IOKit.hid
         }
         // Camera-main recordings track no events at all.
         #expect(KeyCapture.mode(wanted: true, permission: .granted, cameraMain: true) == nil)
-    }
-
-    @Test func inputMonitoringStatusMapsFromTheSystem() {
-        #expect(InputMonitoring.status(kIOHIDAccessTypeGranted) == .granted)
-        #expect(InputMonitoring.status(kIOHIDAccessTypeDenied) == .denied)
-        #expect(InputMonitoring.status(kIOHIDAccessTypeUnknown) == .notDetermined)
-    }
-
-    @Test func inputMonitoringAllowActionRegistersBeforeOpeningSettings() {
-        #expect(InputMonitoring.allowAction(for: .granted) == .init(request: false, openSettings: false))
-        #expect(InputMonitoring.allowAction(for: .notDetermined) == .init(request: true, openSettings: false))
-        #expect(InputMonitoring.allowAction(for: .denied) == .init(request: true, openSettings: true))
-        #expect(InputMonitoring.allowAction(for: .unknown) == .init(request: true, openSettings: true))
     }
 
     @Test func keyLinesHoldNoKeyCode() throws {
@@ -78,7 +64,7 @@ import IOKit.hid
 
         #expect(ZoomInspector.keyNote(.recorded) == nil)
         #expect(ZoomInspector.keyNote(.off)?.contains("tick Record key presses") == true)
-        #expect(ZoomInspector.keyNote(.noPermission)?.contains("Input Monitoring") == true)
+        #expect(ZoomInspector.keyNote(.noPermission)?.contains("permission was not allowed") == true)
         #expect(ZoomInspector.keyNote(.none) != nil)
         #expect(ZoomInspector.sources(.recorded) == "clicks and typing")
         #expect(ZoomInspector.sources(.recorded, or: true) == "clicks or typing")

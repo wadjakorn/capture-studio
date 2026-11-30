@@ -177,7 +177,7 @@ import CoreGraphics
     }
 
     @Test func noKeysStillClustersClicks() {
-        // Recording without Input Monitoring: pointer activity alone still works.
+        // Recording without key-press permission: pointer activity alone still works.
         let a = ZoomActivity(clicks: [click(5), click(6), click(20)])
         let blocks = suggest(a)
         #expect(blocks.count == 2)

@@ -16,10 +16,10 @@ struct RecorderMenuView: View {
     @State private var systemAudioEnabled = AppSettings.recordSystemAudio
     @State private var openStudioAfterRecording = AppSettings.openStudioAfterRecording
     @State private var keyPressesEnabled = AppSettings.recordKeyPresses
-    @State private var keyPermission = InputMonitoring.status()
-    @State private var keyChoiceMade = AppSettings.recordKeyPressesChosen
     @State private var elementsEnabled = AppSettings.recordElements
-    @State private var elementPermission = AccessibilityPermission.status()
+    /// Accessibility gates both "Record key presses" and "Record clicked
+    /// controls & text cursor".
+    @State private var axPermission = AccessibilityPermission.status()
     @State private var captureAreaEnabled = AppSettings.captureAreaEnabled
     @State private var showPhoneHelp = false
     @ObservedObject private var permissions = PermissionCenter.shared
@@ -114,8 +114,7 @@ struct RecorderMenuView: View {
         .frame(width: 300)
         .task {
             permissions.refresh()
-            keyPermission = InputMonitoring.status()
-            elementPermission = AccessibilityPermission.status()
+            axPermission = AccessibilityPermission.status()
             // Lazy policy: only browse automatically once the user has paired before.
             if PhonePairingStore.shared.hasAnyPairing { PhoneBrowser.shared.start() }
             await refreshDevices()
@@ -150,31 +149,30 @@ struct RecorderMenuView: View {
         .onChange(of: openStudioAfterRecording) { _, on in AppSettings.openStudioAfterRecording = on }
         .onChange(of: keyPressesEnabled) { _, on in
             AppSettings.recordKeyPresses = on
-            keyChoiceMade = true
             // The one place the permission is asked for automatically: when the
-            // user ticks. Request whenever not granted (not only `.notDetermined`)
-            // because an earlier build or re-sign can report `.denied` before any
-            // prompt was shown; `IOHIDRequestAccess` is a no-op once decided.
-            if on && InputMonitoring.status() != .granted { InputMonitoring.request() }
-            keyPermission = InputMonitoring.status()
+            // user ticks. Same Accessibility request as the clicks row.
+            if on && AccessibilityPermission.status() != .granted {
+                AccessibilityPermission.request()
+            }
+            axPermission = AccessibilityPermission.status()
         }
         .onChange(of: elementsEnabled) { _, on in
             AppSettings.recordElements = on
             if on && AccessibilityPermission.status() != .granted {
                 AccessibilityPermission.request()
             }
-            elementPermission = AccessibilityPermission.status()
+            axPermission = AccessibilityPermission.status()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            keyPermission = InputMonitoring.status()
-            elementPermission = AccessibilityPermission.status()
+            axPermission = AccessibilityPermission.status()
         }
         .onChange(of: captureAreaEnabled) { _, on in AppSettings.captureAreaEnabled = on }
         .onReceive(tick) { _ in
             // Picks up a grant — or a revocation — made in System Settings
             // while the popup is open.
-            if keyPressesEnabled { keyPermission = InputMonitoring.status() }
-            if elementsEnabled { elementPermission = AccessibilityPermission.status() }
+            if keyPressesEnabled || elementsEnabled {
+                axPermission = AccessibilityPermission.status()
+            }
             if case .recording(let startedAt) = session.state {
                 elapsed = Date().timeIntervalSince(startedAt)
             }
@@ -451,7 +449,8 @@ struct RecorderMenuView: View {
             }
             .help(cameraIsMain ? Self.cameraMainHelp : "")
 
-            // Key presses: recorded only when ticked. Not offered for
+            // Key presses + clicked controls: recorded only when ticked, both
+            // gated by Accessibility (one shared Allow row). Not offered for
             // camera-main recordings (no events are tracked there).
             if !cameraIsMain {
                 VStack(alignment: .leading, spacing: 3) {
@@ -466,34 +465,10 @@ struct RecorderMenuView: View {
                             .controlSize(.small)
                             .labelsHidden()
                     }
-                    Text("Saves when you press keys and which modifiers were held — not which keys — so zoom can follow your typing. Kept in the project file (anyone you send the project to gets it), not in exported videos.")
+                    Text("When you type — never which keys.")
                         .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    // People who had allowed Input Monitoring before this was
-                    // a choice: tell them once that it is now off until ticked.
-                    if !keyPressesEnabled && keyPermission == .granted && !keyChoiceMade {
-                        Text("New: key presses are no longer saved unless this is on. Without it, Auto zoom does not follow typing.")
-                            .font(.caption2).foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if keyPressesEnabled && keyPermission != .granted {
-                        HStack(spacing: 6) {
-                            Text("Needs Input Monitoring — recording works without it, but no key presses are saved.")
-                                .font(.caption2).foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button("Allow…") { allowKeyPresses() }
-                                .controlSize(.small)
-                        }
-                        // Once macOS has a "no" on record it never asks again,
-                        // and the app may not be in the list to switch on.
-                        if keyPermission == .denied {
-                            Text("macOS won't ask again. In System Settings → Input Monitoring, switch on Capture Studio — or, if it isn't listed, click + and choose it. Then quit and reopen Capture Studio.")
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                 }
+                .help("Saves when you press keys and which modifiers were held — not which keys — so zoom can follow your typing. Kept in the project file (anyone you send the project to gets it), not in exported videos.")
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Image(systemName: "cursorarrow.click.2")
@@ -506,18 +481,18 @@ struct RecorderMenuView: View {
                             .controlSize(.small)
                             .labelsHidden()
                     }
-                    Text("Saves only the type and position of clicked controls and the text cursor — never any text or window titles — so zoom can follow what you click and where you type.")
+                    Text("Where you click and type — never any text.")
                         .font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if elementsEnabled && elementPermission != .granted {
-                        HStack(spacing: 6) {
-                            Text("Needs Accessibility — recording works without it, but control and text-cursor positions are not saved.")
-                                .font(.caption2).foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button("Allow…") { allowElements() }
-                                .controlSize(.small)
-                        }
+                }
+                .help("Saves only the type and position of clicked controls and the text cursor — never any text or window titles — so zoom can follow what you click and where you type.")
+                if (keyPressesEnabled || elementsEnabled) && axPermission != .granted {
+                    HStack(spacing: 6) {
+                        Text("Needs Accessibility to save these.")
+                            .font(.caption2).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Allow…") { allowAccessibility() }
+                            .controlSize(.small)
                     }
                 }
             }
@@ -995,27 +970,17 @@ struct RecorderMenuView: View {
 
     private func openRecordingPanel() { StudioLauncher.promptAndOpen() }
 
-    /// Ask for Input Monitoring: the system prompt when undecided; otherwise
-    /// request first (to register the app in the Settings list if missing) and
-    /// open System Settings.
-    private func allowKeyPresses() {
-        let action = InputMonitoring.allowAction(for: InputMonitoring.status())
-        if action.openSettings {
-            InputMonitoring.openSettings()
-        } else if action.request {
-            InputMonitoring.request()
-        }
-        keyPermission = InputMonitoring.status()
-    }
-
-    private func allowElements() {
+    /// Ask for Accessibility (used by the key-press and clicked-controls rows):
+    /// the system prompt when undecided; otherwise request first (so the app is
+    /// listed) and open System Settings.
+    private func allowAccessibility() {
         let action = AccessibilityPermission.allowAction(for: AccessibilityPermission.status())
         if action.openSettings {
             AccessibilityPermission.openSettings()
         } else if action.request {
             AccessibilityPermission.request()
         }
-        elementPermission = AccessibilityPermission.status()
+        axPermission = AccessibilityPermission.status()
     }
 
     private func refreshDevices() async {

@@ -32,7 +32,7 @@ struct ElementHintsTests {
         #expect(typing == [TimeSpan(begin: 2.2, end: 3.4)])
 
         // Inspector suppresses "works from clicks alone" note when caret typing
-        // exists, while keeping `.noPermission` Input Monitoring warnings visible.
+        // exists, while keeping `.noPermission` key-press warnings visible.
         #expect(ZoomInspector.keyNote(.off, hasCaretTyping: true) == nil)
         #expect(ZoomInspector.keyNote(.noPermission, hasCaretTyping: true) != nil)
         #expect(ZoomInspector.sources(.off, hasCaretTyping: true) == "clicks and typing")

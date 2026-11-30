@@ -35,11 +35,6 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "recordKeyPresses") }
     }
 
-    /// The user has made that choice (either way) at least once.
-    static var recordKeyPressesChosen: Bool {
-        defaults.object(forKey: "recordKeyPresses") != nil
-    }
-
     /// Keep clicked control and text-cursor geometry (AX role + rect only,
     /// never text/titles/values) in display recordings. Off by default.
     static var recordElements: Bool {

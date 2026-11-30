@@ -21,6 +21,7 @@ struct ElementCaptureTests {
         #expect(AccessibilityPermission.allowAction(for: .granted) == .init(request: false, openSettings: false))
         #expect(AccessibilityPermission.allowAction(for: .notDetermined) == .init(request: true, openSettings: false))
         #expect(AccessibilityPermission.allowAction(for: .denied) == .init(request: true, openSettings: true))
+        #expect(AccessibilityPermission.allowAction(for: .unknown) == .init(request: true, openSettings: true))
     }
 
     @Test func elementDataDerivation() {

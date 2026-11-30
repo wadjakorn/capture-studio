@@ -17,7 +17,7 @@ struct ZoomActivity: Equatable {
     /// Press-move-release gestures (selections, drags).
     var drags: [TimeSpan] = []
     /// Bursts of typing. Only key timestamps and modifiers are read — never which
-    /// keys. Empty when Input Monitoring was not granted at record time.
+    /// keys. Empty when the permission was not granted at record time.
     var typing: [TimeSpan] = []
     /// Bursts of scrolling.
     var scrolls: [TimeSpan] = []
