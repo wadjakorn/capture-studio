@@ -152,12 +152,18 @@ struct ElementLog {
 /// messaging timeout on every handle (`systemWide` AND per-app/per-element) and
 /// a busy-drop lock, so a slow or hung app can never stall recording or the
 /// 60 Hz pointer sampler.
+///
+/// Never query our own process from that queue: an AX request whose target is
+/// this process is served in-process on the calling thread, i.e. AppKit and
+/// SwiftUI accessibility code would run off the main thread and corrupt memory
+/// (crashes when clicking the menu-bar item or a HUD while recording). Clicks
+/// on our own windows and focus while we are frontmost are handled on the main
+/// thread instead (or skipped when that window is not recorded content).
 @MainActor
 final class ElementTracker {
     private struct PendingClick {
         var hostTime: Double
         var pointer: CGPoint
-        var allowOwn: Bool
     }
 
     private struct State {
@@ -253,8 +259,21 @@ final class ElementTracker {
         let mouse = NSEvent.mouseLocation
         let pointer = CGPoint(x: Double(mouse.x), y: primaryScreenHeight - Double(mouse.y))
         let topWinNum = NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0)
-        let allowOwn = contentWindowIDs().contains(topWinNum)
-        let pending = PendingClick(hostTime: hostTime, pointer: pointer, allowOwn: allowOwn)
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+
+        // A click on one of our own windows: query in-process on the main
+        // thread, and only when that window is recorded content.
+        if Self.ownerPID(ofWindow: topWinNum) == ownPID {
+            guard contentWindowIDs().contains(topWinNum) else { return }
+            let hit = Self.queryClickedElement(at: pointer, captured: captured,
+                                               ownPID: ownPID, allowOwn: true)
+            if let hit {
+                state.withLock { $0.log.noteClick(hostTime: hostTime, role: hit.role, frame: hit.frame) }
+            }
+            return
+        }
+
+        let pending = PendingClick(hostTime: hostTime, pointer: pointer)
 
         let generation: Int? = state.withLock { s in
             if s.busy {
@@ -288,8 +307,9 @@ final class ElementTracker {
     ) {
         var current: PendingClick? = first
         while let click = current {
+            // Background queue: never our own process (see the type comment).
             let hit = Self.queryClickedElement(at: click.pointer, captured: captured,
-                                               ownPID: ownPID, allowOwn: click.allowOwn)
+                                               ownPID: ownPID, allowOwn: false)
             current = state.withLock { s in
                 guard s.generation == generation else { return nil }
                 if let hit {
@@ -307,6 +327,25 @@ final class ElementTracker {
 
     private func sampleFocusAndCaret() {
         guard isTracking else { return }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        // We are frontmost: the focused element is ours. Query it in-process on
+        // the main thread, and only when the key window is recorded content.
+        if NSApp.isActive {
+            let keyWinNum = NSApp.keyWindow?.windowNumber ?? 0
+            guard contentWindowIDs().contains(keyWinNum) else { return }
+            let hostTime = EventTracker.nowHostTime()
+            let result = Self.queryFocusAndCaret(captured: captured, ownPID: ownPID,
+                                                 allowOwn: true)
+            state.withLock { s in
+                if let focus = result.focus {
+                    s.log.noteFocus(hostTime: hostTime, role: focus.role, frame: focus.frame)
+                }
+                if let caret = result.caret {
+                    s.log.noteCaret(hostTime: hostTime, role: caret.role, frame: caret.frame)
+                }
+            }
+            return
+        }
         let generation: Int? = state.withLock { s in
             guard !s.busy else { return nil }
             s.busy = true
@@ -315,14 +354,12 @@ final class ElementTracker {
         guard let generation else { return }
         let hostTime = EventTracker.nowHostTime()
         let captured = self.captured
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let keyWinNum = NSApp.isActive ? (NSApp.keyWindow?.windowNumber ?? 0) : 0
-        let allowOwn = contentWindowIDs().contains(keyWinNum)
         let state = self.state
 
         queue.async {
+            // Background queue: never our own process (see the type comment).
             let result = Self.queryFocusAndCaret(captured: captured, ownPID: ownPID,
-                                                 allowOwn: allowOwn)
+                                                 allowOwn: false)
             let pending: PendingClick? = state.withLock { s in
                 guard s.generation == generation else { return nil }
                 if let focus = result.focus {
@@ -345,7 +382,18 @@ final class ElementTracker {
         }
     }
 
-    // MARK: - Background AX queries (strict 0.1 s timeout per handle)
+    /// Owner process of a window, by window number (0 / unknown → nil).
+    /// CoreGraphics, safe off the main thread.
+    nonisolated static func ownerPID(ofWindow number: Int) -> pid_t? {
+        guard number > 0,
+              let info = CGWindowListCopyWindowInfo([.optionIncludingWindow],
+                                                    CGWindowID(number)) as? [[String: Any]],
+              let pid = info.first?[kCGWindowOwnerPID as String] as? Int
+        else { return nil }
+        return pid_t(pid)
+    }
+
+    // MARK: - AX queries (strict 0.1 s timeout per handle)
 
     private nonisolated static func queryClickedElement(
         at point: CGPoint, captured: CGRect, ownPID: Int32, allowOwn: Bool
