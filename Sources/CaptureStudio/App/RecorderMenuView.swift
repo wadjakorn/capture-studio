@@ -112,6 +112,12 @@ struct RecorderMenuView: View {
         }
         .padding(14)
         .frame(width: 300)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { geo in
+            Color.clear.onChange(of: geo.size.height, initial: true) { _, height in
+                TrayPopupOpener.fitPopup(toContentHeight: height)
+            }
+        })
         .task {
             permissions.refresh()
             axPermission = AccessibilityPermission.status()

@@ -53,6 +53,33 @@ enum TrayPopupOpener {
         }
     }
 
+    /// Fits the popup window to its SwiftUI content, keeping the top edge
+    /// under the menu bar. SwiftUI's `.window` MenuBarExtra only raises the
+    /// window's `contentMinSize` to the content's size (`maxSize` stays
+    /// unbounded), so the window grows but never shrinks: after the tall idle
+    /// view, the shorter armed/recording views were centred in the old height,
+    /// leaving transparent gaps above and below the panel.
+    static func fitPopup(toContentHeight height: CGFloat) {
+        guard height > 0 else { return }
+        guard let window = popupWindow() else {
+            // First layout can land before the window is ordered in.
+            DispatchQueue.main.async {
+                guard let window = popupWindow() else { return }
+                fit(window, toContentHeight: height)
+            }
+            return
+        }
+        fit(window, toContentHeight: height)
+    }
+
+    private static func fit(_ window: NSWindow, toContentHeight height: CGFloat) {
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard abs(content.height - height) > 0.5 else { return }
+        let target = NSRect(x: content.minX, y: content.maxY - height,
+                            width: content.width, height: height)
+        window.setFrame(window.frameRect(forContentRect: target), display: true)
+    }
+
     /// Whether the MenuBarExtra popup is on screen (best-effort, see `open()`).
     static func isPopupOpen() -> Bool { popupWindow() != nil }
 
