@@ -3439,20 +3439,25 @@ final class StudioModel: ObservableObject {
         rebuildPreview()
     }
 
+    /// `forceCompositor`: route through `StudioCompositor` even when cheap layer
+    /// instructions would do. Export uses it so every output size (including a
+    /// downscale of an unedited recording) goes through one geometry path that
+    /// scales source → canvas; the layer path only crops.
     private func buildVideoComposition(canvasOverride: CGSize? = nil,
-                                       forExport: Bool = false) -> AVMutableVideoComposition? {
+                                       forExport: Bool = false,
+                                       forceCompositor: Bool = false) -> AVMutableVideoComposition? {
         guard let composition,
               let screenTrack = composition.track(withTrackID: screenTrackID) else {
             return nil
         }
         let cameraShown = self.cameraShown
-        guard cameraShown || hasReframeCanvas || needsCompositor else { return nil }
+        guard forceCompositor || cameraShown || hasReframeCanvas || needsCompositor else { return nil }
         let canvas = canvasOverride ?? renderSize
         guard canvas.width > 0 else { return nil }
 
         // The custom Core Image compositor handles a styled camera and/or the
         // cursor + click overlays; everything else uses cheap layer instructions.
-        if needsCompositor {
+        if forceCompositor || needsCompositor {
             return buildCompositorComposition(canvas: canvas, screenTrack: screenTrack,
                                               cameraTrackID: cameraShown ? cameraTrackID : nil,
                                               composition: composition,
@@ -3850,24 +3855,22 @@ final class StudioModel: ObservableObject {
 
     // MARK: - Export
 
-    func export(preset: ExportPreset, to destination: URL) {
+    func export(preset: ExportPreset, quality: ExportQuality, codec: ExportCodec,
+                to destination: URL) {
         guard let composition else { return }
         if case .exporting = exportState { return }
         if isPickingZoomWindow { cancelPickingZoomWindow() }
 
         let ts: (Double) -> CMTime = { CMTime(seconds: $0, preferredTimescale: 600) }
-        // Fixed-size session presets letterbox a portrait renderSize, so when
-        // reframing the output pixels come from the video composition's canvas
-        // and the session preset is quality-only.
-        func buildVC() -> (AVMutableVideoComposition?, String?) {
-            if hasReframeCanvas {
-                return (buildVideoComposition(canvasOverride: exportCanvasSize(for: preset),
-                                              forExport: true),
-                        AVAssetExportPresetHighestQuality)
-            }
-            // Camera-only (plain or styled): export at full source resolution
-            // (renderSize may be capped for smooth preview), preset scales.
-            return (buildVideoComposition(canvasOverride: sourceSize, forExport: true), nil)
+        // The video composition's renderSize is the encoded size: the reframe
+        // canvas when reframing, else the source fitted into the preset's box.
+        // Always the compositor path, which scales source → canvas.
+        let canvas = hasReframeCanvas
+            ? exportCanvasSize(for: preset)
+            : ExportEncoding.outputSize(source: sourceSize, preset: preset)
+        func buildVC() -> AVMutableVideoComposition? {
+            buildVideoComposition(canvasOverride: ExportEncoding.evenSize(canvas),
+                                  forExport: true, forceCompositor: true)
         }
 
         // Bake any hidden ("cut") segments into the exported file: collapse a COPY
@@ -3876,16 +3879,14 @@ final class StudioModel: ObservableObject {
         let cuts = TimelineSegments.cutRanges(segments)
         let exportComposition: AVMutableComposition
         let videoComposition: AVMutableVideoComposition?
-        let avPresetOverride: String?
         let range: CMTimeRange
         if cuts.isEmpty {
             exportComposition = composition
-            (videoComposition, avPresetOverride) = buildVC()
+            videoComposition = buildVC()
             range = CMTimeRange(start: .zero, end: ts(duration))
         } else {
             let cutComp = cutComposition(composition, cuts: cuts)
-            (videoComposition, avPresetOverride) = withCollapsedTimeline(cuts: cuts,
-                                                                         cutComposition: cutComp) {
+            videoComposition = withCollapsedTimeline(cuts: cuts, cutComposition: cutComp) {
                 buildVC()
             }
             exportComposition = cutComp
@@ -3904,8 +3905,9 @@ final class StudioModel: ObservableObject {
                     videoComposition: videoComposition,
                     audioMix: audioMix,
                     timeRange: range,
-                    preset: preset,
-                    avPresetOverride: avPresetOverride,
+                    fps: Self.compositionFrameRate,
+                    quality: quality,
+                    codec: codec,
                     to: destination
                 ) { [weak self] progress in
                     Task { @MainActor in

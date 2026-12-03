@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 /// export control (kept live so Stop is reachable mid-export).
 struct StudioAppBar: View {
     @ObservedObject var model: StudioModel
+    @AppStorage("exportQuality") private var exportQuality: ExportQuality = .balanced
+    @AppStorage("exportCodec") private var exportCodec: ExportCodec = .h264
 
     var body: some View {
         HStack(spacing: 12) {
@@ -64,6 +66,11 @@ struct StudioAppBar: View {
             .tint(.red)
             .help("Stop export")
         case .done(let url):
+            if let size = Self.fileSize(url) {
+                Text(size)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             Button("Show Export") {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
                 model.dismissExportResult()
@@ -80,6 +87,16 @@ struct StudioAppBar: View {
                 ForEach(ExportPreset.allCases) { preset in
                     Button(preset.rawValue) { runExport(preset) }
                 }
+                Divider()
+                Picker("Quality", selection: $exportQuality) {
+                    ForEach(ExportQuality.allCases) { q in
+                        Text(q == .balanced ? "\(q.title) (recommended)" : q.title).tag(q)
+                    }
+                }
+                Toggle("HEVC (smaller, less compatible)", isOn: Binding(
+                    get: { exportCodec == .hevc },
+                    set: { exportCodec = $0 ? .hevc : .h264 }
+                ))
             }
             .menuStyle(.button)
             .fixedSize()
@@ -97,6 +114,11 @@ struct StudioAppBar: View {
         try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
         panel.directoryURL = exportDir
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.export(preset: preset, to: url)
+        model.export(preset: preset, quality: exportQuality, codec: exportCodec, to: url)
+    }
+
+    private static func fileSize(_ url: URL) -> String? {
+        guard let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
