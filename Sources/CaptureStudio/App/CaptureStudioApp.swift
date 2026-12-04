@@ -16,7 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Registers the global hotkey handler once. The @StateObject session is
         // created before this fires, so RecordingSession.shared is set.
         HotkeyManager.install()
-        MainActor.assumeIsolated { AppUpdater.shared.start() }
+        MainActor.assumeIsolated {
+            AppUpdater.shared.start()
+            ExportNotifier.shared.install()
+        }
         Task { @MainActor in await LicenseManager.shared.refresh() }
 
         if Self.currentEventIsLoginItemLaunch() { isLoginItemLaunch = true }

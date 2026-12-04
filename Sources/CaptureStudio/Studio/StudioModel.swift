@@ -49,6 +49,11 @@ final class StudioModel: ObservableObject {
     }
     /// The running export task, retained so `cancelExport` can stop it.
     private var exportTask: Task<Void, Never>?
+    /// Called once when an export ends with a file or an error (never on
+    /// cancel). Defaults to the system notification; tests swap it out.
+    var onExportFinished: (ExportOutcome, URL) -> Void = { outcome, bundleURL in
+        ExportNotifier.shared.exportFinished(outcome, bundleURL: bundleURL)
+    }
     /// In-memory undo/redo stack of saved edits (never persisted). `saveEdit()`
     /// records every committed change; `@Published` so the undo/redo controls
     /// refresh. Reset on load.
@@ -3897,6 +3902,7 @@ final class StudioModel: ObservableObject {
         player?.pause()
         hoverAction = nil
         exportState = .exporting(0)
+        ExportNotifier.shared.requestAuthorizationIfNeeded()
         let audioMix = buildAudioMix()
         exportTask = Task {
             do {
@@ -3917,11 +3923,16 @@ final class StudioModel: ObservableObject {
                     }
                 }
                 exportState = .done(url)
+                onExportFinished(.done(url), bundle.url)
             } catch is CancellationError {
                 // Stopped by the user; `cancelExport` already unlocked the editor
                 // and Exporter removed the partial file. Nothing to report.
             } catch {
                 exportState = .failed(error.localizedDescription)
+                // A stop can surface as a non-cancellation error; never notify for it.
+                if !Task.isCancelled {
+                    onExportFinished(.failed(error.localizedDescription), bundle.url)
+                }
             }
             exportTask = nil
         }

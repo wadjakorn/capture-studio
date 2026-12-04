@@ -9,6 +9,7 @@ struct StudioAppBar: View {
     @ObservedObject var model: StudioModel
     @AppStorage("exportQuality") private var exportQuality: ExportQuality = .balanced
     @AppStorage("exportCodec") private var exportCodec: ExportCodec = .h264
+    @AppStorage(ExportNotifyMode.storageKey) private var exportNotify: ExportNotifyMode = .default
 
     var body: some View {
         HStack(spacing: 12) {
@@ -97,6 +98,9 @@ struct StudioAppBar: View {
                     get: { exportCodec == .hevc },
                     set: { exportCodec = $0 ? .hevc : .h264 }
                 ))
+                Picker("Notify When Done", selection: $exportNotify) {
+                    ForEach(ExportNotifyMode.allCases) { Text($0.title).tag($0) }
+                }
             }
             .menuStyle(.button)
             .fixedSize()

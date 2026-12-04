@@ -138,6 +138,13 @@ enum StudioLauncher {
     /// Whether a Studio window currently holds this bundle.
     static func isOpen(_ url: URL) -> Bool { controller(for: url) != nil }
 
+    /// Whether the user can see this project's editor right now: app active,
+    /// its Studio window is the main window and not minimized.
+    static func isEditorVisible(_ url: URL) -> Bool {
+        guard NSApp.isActive, let window = controller(for: url)?.window else { return false }
+        return window.isMainWindow && !window.isMiniaturized && window.isVisible
+    }
+
     /// Whether a Studio window identifier (the standardized path it was opened
     /// with) names this bundle. Both sides go through `ProjectLibrary.identity`
     /// so symlinked spellings match — used by `isOpen` AND re-focus, so they
@@ -187,6 +194,7 @@ enum StudioLauncher {
             RecentProjectsStore.shared.noteOpened(bundleURL)
             // Behind-current must not steal focus from the window being edited.
             guard placement == .front else { return }
+            if existing.window?.isMiniaturized == true { existing.window?.deminiaturize(nil) }
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
