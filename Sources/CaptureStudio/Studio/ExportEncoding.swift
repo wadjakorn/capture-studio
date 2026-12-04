@@ -94,6 +94,12 @@ enum ExportEncoding {
         return CGSize(width: even(size.width), height: even(size.height))
     }
 
+    /// Export `range` trimmed to `[0, duration]` trimmed to `[0, duration]`; unchanged when it already fits.
+    static func clamp(_ range: CMTimeRange, toDuration duration: CMTime) -> CMTimeRange {
+        guard duration.isValid, duration.isNumeric, duration > .zero else { return range }
+        return range.intersection(CMTimeRange(start: .zero, duration: duration))
+    }
+
     static func videoSettings(size: CGSize, fps: Double,
                               quality: ExportQuality, codec: ExportCodec) -> [String: Any] {
         var compression: [String: Any] = [

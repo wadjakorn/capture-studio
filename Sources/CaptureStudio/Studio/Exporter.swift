@@ -70,6 +70,13 @@ private final class ExportPipeline: @unchecked Sendable {
          fps: Double, quality: ExportQuality, codec: ExportCodec,
          destination: URL,
          onProgress: @escaping @Sendable (Double) -> Void) async throws {
+        // Clamp to the asset's real length. Callers compute the end in seconds
+        // (e.g. duration minus cuts), but `removeTimeRange` snaps every cut
+        // boundary to the composition timescale, so the collapsed composition can
+        // be a tick shorter. A reader range past the video composition's
+        // instructions fails with AVErrorInvalidVideoComposition (-11841).
+        let assetDuration = try await asset.load(.duration)
+        let timeRange = ExportEncoding.clamp(timeRange, toDuration: assetDuration)
         self.timeRange = timeRange
         self.onProgress = onProgress
 

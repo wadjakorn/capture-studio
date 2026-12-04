@@ -239,3 +239,20 @@ import CoreVideo
         #expect(!FileManager.default.fileExists(atPath: out.path))
     }
 }
+
+@Suite struct ExportRangeClampTests {
+    /// Cut boundaries snap to 1/600 s in the composition, so a range computed in
+    /// seconds can overshoot by a tick; that made the reader fail with -11841.
+    @Test func overshootIsTrimmedToDuration() {
+        let range = CMTimeRange(start: .zero, end: CMTime(value: 13551, timescale: 600))
+        let clamped = ExportEncoding.clamp(range, toDuration: CMTime(value: 13550, timescale: 600))
+        #expect(clamped.end == CMTime(value: 13550, timescale: 600))
+        #expect(clamped.start == .zero)
+    }
+
+    @Test func fittingRangeIsUnchanged() {
+        let range = CMTimeRange(start: .zero, end: CMTime(value: 600, timescale: 600))
+        let clamped = ExportEncoding.clamp(range, toDuration: CMTime(value: 1200, timescale: 600))
+        #expect(clamped == range)
+    }
+}
