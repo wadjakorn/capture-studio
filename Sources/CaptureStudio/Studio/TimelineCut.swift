@@ -60,4 +60,51 @@ enum TimelineCut {
     static func point(_ t: Double, cuts: [Range<Double>]) -> Double? {
         isCut(t, cuts: cuts) ? nil : map(t, cuts: cuts)
     }
+
+    /// The visible (non-cut) `[start, end)` ranges partitioning `[0, duration]`
+    /// after removing `cuts`, sorted ascending.
+    static func visibleRanges(duration: Double, cuts: [Range<Double>]) -> [Range<Double>] {
+        let dur = max(0, duration)
+        guard dur > 0 else { return [] }
+        var visible: [Range<Double>] = []
+        var cursor = 0.0
+        for cut in cuts.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let lo = min(max(cut.lowerBound, cursor), dur)
+            let hi = min(max(cut.upperBound, lo), dur)
+            if lo > cursor + 1e-9 {
+                visible.append(cursor ..< lo)
+            }
+            cursor = max(cursor, hi)
+        }
+        if dur > cursor + 1e-9 {
+            visible.append(cursor ..< dur)
+        }
+        return visible
+    }
+
+    /// Inverse of `span`: map a collapsed (post-cut) `[begin, end)` span back onto
+    /// the master timeline, skipping over `cuts`. A span straddling one or more cut
+    /// boundaries splits into one piece per visible range it touches; portions
+    /// outside `[0, remainingDuration)` are dropped. Returns `[]` for empty/invalid
+    /// spans (`end <= begin`) or when nothing is visible.
+    static func unmapSpan(begin: Double, end: Double,
+                          cuts: [Range<Double>],
+                          duration: Double) -> [(begin: Double, end: Double)] {
+        guard end > begin else { return [] }
+        var out: [(begin: Double, end: Double)] = []
+        var collapsedCursor = 0.0
+        for seg in visibleRanges(duration: duration, cuts: cuts) {
+            let segLen = seg.upperBound - seg.lowerBound
+            let cStart = collapsedCursor
+            let cEnd = collapsedCursor + segLen
+            collapsedCursor = cEnd
+            let lo = max(begin, cStart)
+            let hi = min(end, cEnd)
+            if hi - lo > 1e-9 {
+                out.append((seg.lowerBound + (lo - cStart),
+                            seg.lowerBound + (hi - cStart)))
+            }
+        }
+        return out
+    }
 }

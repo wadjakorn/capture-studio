@@ -2919,15 +2919,17 @@ final class StudioModel: ObservableObject {
 
     // MARK: - Subtitles
 
-    /// Import an `.srt`: copy it into the bundle and parse its cues (stored raw;
-    /// the track offset is applied at consumption), then show the subtitle lane.
-    /// Runs off the main actor with a loader. Replacing an existing track
-    /// preserves the current style and offset. No-op while already busy.
+    /// Import an `.srt`: copy it into the bundle, parse its cues, and map them onto
+    /// the master timeline skipping any trimmed/cut segments (the track offset is
+    /// applied at consumption), then show the subtitle lane. Runs off the main
+    /// actor with a loader. Replacing an existing track preserves the current style
+    /// and offset. No-op while already busy.
     func importSubtitles(from url: URL) {
         guard subtitleState == .idle else { return }
         subtitleState = .applying
         let bundle = self.bundle
         let duration = self.duration
+        let cuts = TimelineSegments.cutRanges(segments)
         let existingStyle = subtitles?.style
         let existingOffset = subtitles?.offset ?? 0
         Task { @MainActor in
@@ -2943,11 +2945,12 @@ final class StudioModel: ObservableObject {
                     raw = ""
                 }
                 let parsed = SubtitleParser.parse(raw)
-                guard !SubtitleTimeline.effective(parsed, offset: existingOffset,
+                let mapped = SubtitleTimeline.unmap(parsed, cuts: cuts, duration: duration)
+                guard !SubtitleTimeline.effective(mapped, offset: existingOffset,
                                                   duration: duration).isEmpty else { return nil }
                 return SubtitleTrack(srtFilename: name,
                                      style: existingStyle ?? SubtitleStyle(),
-                                     cues: parsed, offset: existingOffset)
+                                     cues: mapped, offset: existingOffset)
             }.value
 
             guard let track else {

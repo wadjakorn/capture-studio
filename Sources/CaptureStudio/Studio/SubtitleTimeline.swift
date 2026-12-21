@@ -25,6 +25,25 @@ enum SubtitleTimeline {
         }
     }
 
+    /// Map cues whose timestamps are in collapsed (post-cut) time — e.g. an `.srt`
+    /// generated from the trimmed/cut export — onto the master timeline by skipping
+    /// `cuts`. When `cuts` is empty, returns `cues` unchanged (preserving cues past
+    /// `duration` so a negative offset can still pull them in). A cue straddling a
+    /// cut boundary splits across the adjacent visible segments (first piece keeps
+    /// the original `id`; subsequent pieces get fresh UUIDs).
+    static func unmap(_ cues: [SubtitleCue], cuts: [Range<Double>],
+                      duration: Double) -> [SubtitleCue] {
+        guard !cuts.isEmpty else { return cues }
+        return cues.flatMap { cue -> [SubtitleCue] in
+            let pieces = TimelineCut.unmapSpan(begin: cue.begin, end: cue.end,
+                                               cuts: cuts, duration: duration)
+            return pieces.enumerated().map { index, span in
+                SubtitleCue(id: index == 0 ? cue.id : UUID(),
+                            begin: span.begin, end: span.end, text: cue.text)
+            }
+        }
+    }
+
     /// Greedy interval packing for the lane: cues sorted by `begin`, each placed
     /// in the first sub-row whose last cue ends at or before this cue's begin.
     /// Display-only.

@@ -73,4 +73,34 @@ import Foundation
         #expect(TimelineCut.span(begin: 2, end: 7, cuts: [])?.end == 7)
         #expect(TimelineCut.remainingDuration(10, cuts: []) == 10)
     }
+
+    @Test func visibleRangesComplementCuts() {
+        let r = TimelineCut.visibleRanges(duration: 60, cuts: [0..<10, 25..<35, 50..<60])
+        #expect(r == [10..<25, 35..<50])
+        #expect(TimelineCut.visibleRanges(duration: 10, cuts: []) == [0..<10])
+        #expect(TimelineCut.visibleRanges(duration: 10, cuts: [0..<10]).isEmpty)
+    }
+
+    @Test func unmapSpanSkipsLeadingMiddleAndTrailingCuts() {
+        let cuts = [0.0..<10.0, 25.0..<35.0, 50.0..<60.0]
+        // Visible: [10,25) -> collapsed [0,15); [35,50) -> collapsed [15,30).
+        let s1 = TimelineCut.unmapSpan(begin: 0, end: 5, cuts: cuts, duration: 60)
+        #expect(s1.count == 1 && s1[0].begin == 10 && s1[0].end == 15)
+
+        let s2 = TimelineCut.unmapSpan(begin: 15, end: 20, cuts: cuts, duration: 60)
+        #expect(s2.count == 1 && s2[0].begin == 35 && s2[0].end == 40)
+
+        // Straddling the cut boundary at collapsed 15 splits across [24,25) and [35,37).
+        let s3 = TimelineCut.unmapSpan(begin: 14, end: 17, cuts: cuts, duration: 60)
+        #expect(s3.count == 2)
+        #expect(s3[0].begin == 24 && s3[0].end == 25)
+        #expect(s3[1].begin == 35 && s3[1].end == 37)
+
+        // Overshoot past remainingDuration (30) clips to last visible end (50).
+        let s4 = TimelineCut.unmapSpan(begin: 28, end: 35, cuts: cuts, duration: 60)
+        #expect(s4.count == 1 && s4[0].begin == 48 && s4[0].end == 50)
+
+        // Wholly past remainingDuration is dropped.
+        #expect(TimelineCut.unmapSpan(begin: 32, end: 35, cuts: cuts, duration: 60).isEmpty)
+    }
 }
